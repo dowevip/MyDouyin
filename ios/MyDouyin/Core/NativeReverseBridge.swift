@@ -221,10 +221,12 @@ final class NativeReverseBridge: NSObject {
     // MARK: - webview.eval
 
     private func eval(_ params: CoreWebEvalParams) async throws -> CoreWebEvalResult {
-        try await withTimeout(ms: params.timeoutMs) { @MainActor in
+        guard verificationController == nil else { throw CancellationError() }
+        return try await withTimeout(ms: params.timeoutMs) { @MainActor in
             if !params.seedCookies.isEmpty, !params.blank, await self.seed(params.seedCookies, for: params.url) {
                 self.pageKey = nil // another login: reload the page under it
             }
+            guard self.verificationController == nil else { throw CancellationError() }
             var value = ""
             for attempt in 0...1 {
                 let view = try await self.page(url: params.url, blank: params.blank)
@@ -266,6 +268,7 @@ final class NativeReverseBridge: NSObject {
     // MARK: - The page
 
     private var webView: WKWebView?
+    private weak var verificationController: UINavigationController?
     /// What is loaded: the URL, or "blank:" + URL for an empty page at its origin.
     private var pageKey: String?
     private var pageLoaded = false
@@ -297,6 +300,51 @@ final class NativeReverseBridge: NSObject {
         }
         try await waitForPage()
         return view
+    }
+
+    func presentDouyinVerification(from presenter: UIViewController, pageURL: String) -> Bool {
+        guard verificationController == nil, presenter.presentedViewController == nil,
+              WebLoginSite.matching(pageURL) == .douyin, let target = URL(string: pageURL) else {
+            return false
+        }
+        let view = webView ?? makeWebView()
+        let controller = UIViewController()
+        controller.title = "抖音验证"
+        controller.view.backgroundColor = .systemBackground
+        let navigation = UINavigationController(rootViewController: controller)
+        navigation.modalPresentationStyle = .fullScreen
+        navigation.isModalInPresentation = true
+        verificationController = navigation
+        let originalFrame = view.frame
+        view.alpha = 1
+        view.isUserInteractionEnabled = true
+        view.accessibilityElementsHidden = false
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.frame = controller.view.bounds
+        controller.view.addSubview(view)
+        controller.navigationItem.rightBarButtonItem = UIBarButtonItem(
+            title: "返回", primaryAction: UIAction { [weak self, weak navigation, weak view] _ in
+                if let self, let view, view === self.webView {
+                    view.removeFromSuperview()
+                    view.alpha = 0.01
+                    view.isUserInteractionEnabled = false
+                    view.accessibilityElementsHidden = true
+                    view.autoresizingMask = []
+                    view.frame = originalFrame
+                    self.attach(view)
+                }
+                navigation?.dismiss(animated: true)
+            }
+        )
+        if view.url.map({ WebLoginSite.matching($0.absoluteString) == .douyin }) != true || pageKey == nil || pageKey?.hasPrefix("blank:") == true {
+            view.customUserAgent = Self.desktopUserAgent
+            pageKey = pageURL
+            pageLoaded = false
+            pageError = nil
+            view.load(URLRequest(url: target))
+        }
+        presenter.present(navigation, animated: true)
+        return true
     }
 
     private func makeWebView() -> WKWebView {
@@ -451,6 +499,17 @@ final class NativeReverseBridge: NSObject {
 }
 
 extension NativeReverseBridge: WKNavigationDelegate {
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if verificationController != nil, webView === self.webView,
+           navigationAction.targetFrame?.isMainFrame != false,
+           navigationAction.request.url.map({ WebLoginSite.matching($0.absoluteString) == .douyin }) != true {
+            decisionHandler(.cancel)
+        } else {
+            decisionHandler(.allow)
+        }
+    }
+
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard webView === self.webView else { return }
         navigationGeneration += 1

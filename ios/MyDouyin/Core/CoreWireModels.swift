@@ -142,10 +142,15 @@ struct CoreErrorAction: RawRepresentable, WireDefaultable, Sendable, Expressible
 
 // MARK: - Errors (internal/core/errors.go)
 
+struct CoreVerifyChallenge: Codable, Sendable, Hashable {
+    let pageUrl: String
+}
+
 struct CoreErrorDetail: Codable, Sendable, Hashable {
     @Lenient var code: String = ""
     @Lenient var message: String = ""
     @Lenient var action: CoreErrorAction = .none
+    var verify: CoreVerifyChallenge? = nil
 }
 
 struct CoreErrorEnvelope: Codable, Sendable, Hashable {

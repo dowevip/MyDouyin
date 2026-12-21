@@ -724,6 +724,7 @@ final class CommentsSheetController: UIViewController {
                 next.isLoading = false
                 next.errorMessage = PlaybackEngine.message(for: error)
                 self.scopes[scope] = next
+                _ = self.offerDouyinVerification(for: error)
             }
             guard let self else { return }
             self.refreshHeaderTabs(animated: false)
@@ -773,12 +774,43 @@ final class CommentsSheetController: UIViewController {
                 var next = self.scopes[scope] ?? ScopeState()
                 next.loadingRepliesForParent.remove(commentId)
                 self.scopes[scope] = next
-                ToastPresenter.show(PlaybackEngine.message(for: error), in: self)
+                if !self.offerDouyinVerification(for: error) {
+                    ToastPresenter.show(PlaybackEngine.message(for: error), in: self)
+                }
             }
             if scope == self.activeScope {
                 self.reloadCommentRow(commentId)
             }
         }
+    }
+
+    private func offerDouyinVerification(for error: Error) -> Bool {
+        guard case .server(_, let detail) = error as? CoreClientError,
+              detail.code == "need_verify", let challenge = detail.verify,
+              WebLoginSite.matching(challenge.pageUrl) == .douyin,
+              presentedViewController == nil, viewIfLoaded?.window != nil else { return false }
+        let alert = UIAlertController(
+            title: "抖音需要验证",
+            message: "在抖音网页上手动完成验证后，返回这里再试一次。",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "去验证", style: .default) { [weak self, weak alert] _ in
+            guard let self else { return }
+            let open: () -> Void = { [weak self] in
+                guard let self else { return }
+                if !self.store.showDouyinVerification(from: self, pageURL: challenge.pageUrl) {
+                    ToastPresenter.show("暂时打不开抖音验证页，请稍后再试", in: self)
+                }
+            }
+            if let coordinator = alert?.transitionCoordinator {
+                coordinator.animate(alongsideTransition: nil) { _ in open() }
+            } else {
+                DispatchQueue.main.async(execute: open)
+            }
+        })
+        present(alert, animated: true)
+        return true
     }
 
     private func collapseReplies(for commentId: String) {
