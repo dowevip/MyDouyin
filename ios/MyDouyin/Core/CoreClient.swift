@@ -561,6 +561,11 @@ final class CoreClient: Sendable {
         try await send("POST", ["auth", mode.rawValue, "logout"], body: [String: String]())
     }
 
+    /// Tells the core the user passed the `CoreVerifyChallenge` of a `need_verify` error.
+    func verified(mode: ModeID) async throws {
+        try await send("POST", ["auth", mode.rawValue, "verified"], body: [String: String]())
+    }
+
     // MARK: - Settings & native
 
     func settings() async throws -> CoreSettings {

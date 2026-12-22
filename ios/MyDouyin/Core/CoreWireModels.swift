@@ -142,8 +142,11 @@ struct CoreErrorAction: RawRepresentable, WireDefaultable, Sendable, Expressible
 
 // MARK: - Errors (internal/core/errors.go)
 
+/// A read Douyin held back for its verification: show `pageUrl`, fetch `probeUrl` from it until the answer
+/// is no longer held back, then POST /api/v1/auth/{mode}/verified and retry.
 struct CoreVerifyChallenge: Codable, Sendable, Hashable {
-    let pageUrl: String
+    @Lenient var pageUrl: String = ""
+    @Lenient var probeUrl: String = ""
 }
 
 struct CoreErrorDetail: Codable, Sendable, Hashable {

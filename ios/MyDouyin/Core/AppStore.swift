@@ -80,10 +80,6 @@ final class AppStore {
     private var eventStream: CoreEventStream?
     private var eventTask: Task<Void, Never>?
     private var bridge: NativeReverseBridge?
-
-    func showDouyinVerification(from presenter: UIViewController, pageURL: String) -> Bool {
-        bridge?.presentDouyinVerification(from: presenter, pageURL: pageURL) ?? false
-    }
     private var eventsConnectedBefore = false
     private var hongguoSyncTask: Task<Void, Never>?
     private var lastHongguoSync: Date?
@@ -1432,6 +1428,12 @@ final class AppStore {
     func logout(_ mode: ModeID) async throws {
         try await client().logout(mode: mode)
         await refreshModeStatuses()
+    }
+
+    /// Tells the core the user passed Douyin's verification, so it keeps the page's cookies and reads through it.
+    func douyinVerificationPassed() async throws {
+        bridge?.reloadDouyinPage()
+        try await client().verified(mode: .douyin)
     }
 
     /// Hands cookies to the mode (POST /api/v1/auth/{mode}/import), then the new login state.

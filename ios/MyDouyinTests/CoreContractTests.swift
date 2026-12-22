@@ -157,6 +157,28 @@ final class CoreContractTests: XCTestCase {
         let error = try decode(CoreErrorEnvelope.self, "errorBody").error
         XCTAssertEqual(error.code, "need_login")
         XCTAssertEqual(error.action, .login)
+        XCTAssertNil(error.verify)
+
+        let held = try decode(CoreErrorEnvelope.self, "errorVerifyBody").error
+        XCTAssertEqual(held.code, "need_verify")
+        XCTAssertEqual(held.verify?.pageUrl, "https://www.douyin.com/user/self")
+        XCTAssertTrue(held.verify?.probeUrl.contains("/aweme/v1/web/comment/list/reply/") == true)
+    }
+
+    @MainActor
+    func testDouyinVerificationPassesOnlyOnARealAnswer() {
+        let passed = { (status: Int, header: String, body: String) in
+            DouyinVerificationViewController.probePassed(status: status, verifyHeader: header, body: body)
+        }
+        XCTAssertTrue(passed(200, "", #"{"status_code":0,"comments":[]}"#))
+        XCTAssertTrue(passed(200, "", #"{"status_code":0,"verify_data":{},"nil_info":{"search_nil_type":"no_result"}}"#))
+        XCTAssertFalse(passed(403, "", #"{"status_code":0}"#))
+        XCTAssertFalse(passed(200, "{\"code\":1}", #"{"status_code":0}"#))
+        XCTAssertFalse(passed(200, "", ""))
+        XCTAssertFalse(passed(200, "", #"{"comments":[]}"#))
+        XCTAssertFalse(passed(200, "", #"{"status_code":8}"#))
+        XCTAssertFalse(passed(200, "", #"{"status_code":0,"verify_data":{"code":"10000"}}"#))
+        XCTAssertFalse(passed(200, "", #"{"status_code":0,"search_nil_info":{"search_nil_type":"verify_check"}}"#))
     }
 
     func testLifecycleEventsAndBridgeFramesDecode() throws {

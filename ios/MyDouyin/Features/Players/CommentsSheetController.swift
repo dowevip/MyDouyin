@@ -724,7 +724,7 @@ final class CommentsSheetController: UIViewController {
                 next.isLoading = false
                 next.errorMessage = PlaybackEngine.message(for: error)
                 self.scopes[scope] = next
-                _ = self.offerDouyinVerification(for: error)
+                _ = self.offerDouyinVerification(for: error) { [weak self] in self?.loadPage(for: scope, reset: reset) }
             }
             guard let self else { return }
             self.refreshHeaderTabs(animated: false)
@@ -774,7 +774,7 @@ final class CommentsSheetController: UIViewController {
                 var next = self.scopes[scope] ?? ScopeState()
                 next.loadingRepliesForParent.remove(commentId)
                 self.scopes[scope] = next
-                if !self.offerDouyinVerification(for: error) {
+                if !self.offerDouyinVerification(for: error, retry: { [weak self] in self?.expandReplies(for: commentId) }) {
                     ToastPresenter.show(PlaybackEngine.message(for: error), in: self)
                 }
             }
@@ -784,30 +784,24 @@ final class CommentsSheetController: UIViewController {
         }
     }
 
-    private func offerDouyinVerification(for error: Error) -> Bool {
+    /// Offers Douyin's verification for a read it held back, then runs `retry` once it is passed.
+    private func offerDouyinVerification(for error: Error, retry: @escaping () -> Void) -> Bool {
         guard case .server(_, let detail) = error as? CoreClientError,
               detail.code == "need_verify", let challenge = detail.verify,
-              WebLoginSite.matching(challenge.pageUrl) == .douyin,
+              WebLoginSite.matching(challenge.pageUrl) == .douyin, !challenge.probeUrl.isEmpty,
               presentedViewController == nil, viewIfLoaded?.window != nil else { return false }
         let alert = UIAlertController(
             title: "抖音需要验证",
-            message: "在抖音网页上手动完成验证后，返回这里再试一次。",
+            message: "按页面里的提示完成验证，通过后会自动关闭并重新加载。",
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "去验证", style: .default) { [weak self, weak alert] _ in
+        alert.addAction(UIAlertAction(title: "去验证", style: .default) { [weak self] _ in
             guard let self else { return }
-            let open: () -> Void = { [weak self] in
-                guard let self else { return }
-                if !self.store.showDouyinVerification(from: self, pageURL: challenge.pageUrl) {
-                    ToastPresenter.show("暂时打不开抖音验证页，请稍后再试", in: self)
-                }
-            }
-            if let coordinator = alert?.transitionCoordinator {
-                coordinator.animate(alongsideTransition: nil) { _ in open() }
-            } else {
-                DispatchQueue.main.async(execute: open)
-            }
+            let page = DouyinVerificationViewController(challenge: challenge, store: self.store, onPassed: retry)
+            let nav = UINavigationController(rootViewController: page)
+            nav.modalPresentationStyle = .fullScreen
+            self.present(nav, animated: true)
         })
         present(alert, animated: true)
         return true
