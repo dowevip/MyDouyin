@@ -80,6 +80,10 @@ final class AppStore {
     private var eventStream: CoreEventStream?
     private var eventTask: Task<Void, Never>?
     private var bridge: NativeReverseBridge?
+
+    func showDouyinVerification(from presenter: UIViewController, pageURL: String) -> Bool {
+        bridge?.presentDouyinVerification(from: presenter, pageURL: pageURL) ?? false
+    }
     private var eventsConnectedBefore = false
     private var hongguoSyncTask: Task<Void, Never>?
     private var lastHongguoSync: Date?
