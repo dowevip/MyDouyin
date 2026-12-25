@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -10,13 +11,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"douyin/internal/companion"
 	"douyin/internal/dy"
 	"douyin/internal/tiktok"
 )
 
 func TestWebDouyinPastedLoginReachesBothDouyinHosts(t *testing.T) {
+	t.Parallel()
 	e := &env{profileDir: t.TempDir()}
 	tr := &http.Transport{}
 	tr.RegisterProtocol("https", roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -70,6 +74,7 @@ func (d *desktopLogin) WebEval(_ context.Context, _, op, _, _ string) (WebResult
 }
 
 func TestPairedDouyinUsesTheWebViewThatLoggedIn(t *testing.T) {
+	t.Parallel()
 	desktop := &desktopLogin{session: "other"}
 	e := &env{profileDir: t.TempDir(), bridge: &bridge{}, offload: desktop, paired: func() bool { return true }}
 	w := e.Web("douyin")
@@ -225,4 +230,96 @@ func TestWebBridgeSeedsCurrentLoginOnlyOnLocalPlatformPage(t *testing.T) {
 	writeCookies(c.env.profileDir, `[{"name":"sessionid","value":"phone","localWeb":true}]`)
 	c.env.setOffload(fakeCompanionOffloader{val: "true"})
 	check(douyin, "phone")
+}
+
+// refusingOffloader is a headless companion: online, but it serves no
+// web signing and says so.
+type refusingOffloader struct{ calls int }
+
+func (r *refusingOffloader) Online() bool { return true }
+func (r *refusingOffloader) WebEval(_ context.Context, _, _, _, _ string) (WebResult, error) {
+	r.calls++
+	return WebResult{}, errors.New("电脑伴侣：电脑端不提供网页签名")
+}
+func (r *refusingOffloader) YTPrepare(context.Context, YTPrepare) (YTPrepared, error) {
+	return YTPrepared{}, nil
+}
+
+// A headless NAS companion advertises no web-eval capability: a synced
+// login's signing must run in this device's own WebView, not be refused
+// by the companion. A desktop companion advertising web-eval keeps the
+// signing, and a refusal before the capability list arrives falls back
+// to the local page too.
+func TestHeadlessCompanionDoesNotTakeWebSigning(t *testing.T) {
+	setup := func(t *testing.T, caps []string, offload offloader) (*Core, *websocket.Conn) {
+		t.Helper()
+		c := startCore(t, Config{})
+		conn := dialWS(t, c, "/api/v1/native/bridge")
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		for !c.env.bridge.Connected() && ctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		if err := os.MkdirAll(c.env.profileDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(c.env.profileDir, "cookies.json"),
+			[]byte(`[{"name":"sessionid","value":"synced"}]`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		c.env.paired = func() bool { return true }
+		c.env.companionCaps = func() []string { return caps }
+		c.env.setOffload(offload)
+		return c, conn
+	}
+	evalLocal := func(t *testing.T, c *Core, conn *websocket.Conn) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := c.env.Web("douyin").Eval(ctx, "return true")
+			done <- err
+		}()
+		var req struct{ ID string }
+		if err := wsjson.Read(ctx, conn, &req); err != nil {
+			t.Fatal(err)
+		}
+		if err := wsjson.Write(ctx, conn, map[string]any{"id": req.ID, "result": map[string]any{"value": true}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("no web-eval capability signs locally", func(t *testing.T) {
+		desktop := &desktopLogin{session: "synced"}
+		c, conn := setup(t, []string{companion.CapHandoff, companion.CapExport}, desktop)
+		evalLocal(t, c, conn)
+		if desktop.posts != 0 {
+			t.Errorf("headless companion was asked to sign %d times", desktop.posts)
+		}
+		if !c.env.dyPageHere() {
+			t.Error("dyPageHere false though the local page signs")
+		}
+	})
+	t.Run("web-eval capability keeps desktop signing", func(t *testing.T) {
+		desktop := &desktopLogin{session: "synced"}
+		c, _ := setup(t, []string{companion.CapHandoff, companion.CapWebEval}, desktop)
+		if _, err := c.env.Web("douyin").Eval(t.Context(), "return true"); err != nil || desktop.posts != 1 {
+			t.Fatalf("desktop signing not used: posts=%d err=%v", desktop.posts, err)
+		}
+		if c.env.dyPageHere() {
+			t.Error("dyPageHere true though the desktop page signs")
+		}
+	})
+	t.Run("refusal before caps arrive falls back locally", func(t *testing.T) {
+		refusing := &refusingOffloader{}
+		c, conn := setup(t, nil, refusing)
+		evalLocal(t, c, conn)
+		if refusing.calls == 0 {
+			t.Error("companion was never asked")
+		}
+	})
 }

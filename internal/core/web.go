@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"douyin/internal/companion"
 	"douyin/internal/dy"
 	"douyin/internal/tiktok"
 )
@@ -42,6 +43,26 @@ func (w *brokerWeb) page() string {
 	return webHome[w.platform]
 }
 
+// companionWebEval tells whether the paired companion may be asked for
+// web signing. A headless companion (the NAS daemon) advertises no
+// web-eval capability and refuses such requests, so those go to this
+// device's own WebView instead. Unknown capabilities (no Ping yet) keep
+// the old behaviour so a desktop companion is never bypassed by a race.
+func (e *env) companionWebEval() bool {
+	if e.companionCaps == nil {
+		return true
+	}
+	caps := e.companionCaps()
+	return len(caps) == 0 || slices.Contains(caps, companion.CapWebEval)
+}
+
+// noWebSign is the companion's refusal of a web-signing request it does
+// not serve; it is the fallback signal when the capability list has not
+// arrived yet.
+func noWebSign(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "不提供网页签名")
+}
+
 func (w *brokerWeb) run(ctx context.Context, op, js string) (WebResult, error) {
 	page := w.page()
 	var seeds []dy.Cookie
@@ -57,15 +78,18 @@ func (w *brokerWeb) run(ctx context.Context, op, js string) (WebResult, error) {
 	}
 	// A paired device can subsequently sign in on Android itself. Keep each
 	// login on the page that owns its device keys, including during refresh.
-	desktopOnly := w.platform == "douyin" && !session.LocalWeb && w.e.paired != nil && w.e.paired()
-	if o := w.e.companion(); o != nil && !session.LocalWeb {
+	desktopOnly := w.platform == "douyin" && !session.LocalWeb && w.e.paired != nil && w.e.paired() && w.e.companionWebEval()
+	if o := w.e.companion(); o != nil && !session.LocalWeb && w.e.companionWebEval() {
+		var refused error
 		if op == "eval" && session.Value != "" {
 			live, err := o.WebEval(ctx, w.platform, "cookies", page, "")
-			if err != nil {
+			if err != nil && !noWebSign(err) {
 				w.e.recordDiag("companion_route", http.StatusBadGateway, "cookies_eval", w.platform+": "+err.Error())
 				return WebResult{}, err
 			}
-			if !slices.ContainsFunc(live.Cookies, func(c webCookie) bool {
+			if err != nil {
+				refused = err
+			} else if !slices.ContainsFunc(live.Cookies, func(c webCookie) bool {
 				return c.Name == "sessionid" && c.Value == session.Value
 			}) {
 				err := ErrNeedLogin("电脑上的抖音登录已改变，请在电脑确认登录后重新同步，或在本机网页登录")
@@ -73,17 +97,23 @@ func (w *brokerWeb) run(ctx context.Context, op, js string) (WebResult, error) {
 				return WebResult{}, err
 			}
 		}
-		r, err := o.WebEval(ctx, w.platform, op, page, js)
-		if err == nil || desktopOnly {
-			if err != nil {
-				w.e.recordDiag("companion_route", http.StatusBadGateway, "web_eval", w.platform+" "+op+": "+err.Error())
+		if refused == nil {
+			r, err := o.WebEval(ctx, w.platform, op, page, js)
+			if err == nil || (desktopOnly && !noWebSign(err)) {
+				if err != nil {
+					w.e.recordDiag("companion_route", http.StatusBadGateway, "web_eval", w.platform+" "+op+": "+err.Error())
+				}
+				return r, err
 			}
-			return r, err
+			refused = err
 		}
-		w.e.recordDiag("companion_route", http.StatusBadGateway, "web_eval_fallback", w.platform+" "+op+": "+err.Error())
+		// The companion does not serve web signing (a headless NAS
+		// daemon): this device's own WebView signs instead.
+		w.e.recordDiag("companion_route", http.StatusBadGateway, "web_eval_fallback", w.platform+" "+op+": "+refused.Error())
 		if !w.e.bridge.Connected() {
-			return WebResult{}, err
+			return WebResult{}, refused
 		}
+		desktopOnly = false
 	}
 	if desktopOnly {
 		err := ErrNeedCompanion("电脑伴侣离线：请打开电脑上的 MyDouyin。若要独立使用，请在「设置 → 客厅伴侣」中断开配对")
@@ -112,8 +142,9 @@ func (w *brokerWeb) run(ctx context.Context, op, js string) (WebResult, error) {
 }
 
 // dyPageHere tells whether a Douyin page read runs in this device's own
-// WebView, as brokerWeb.run picks it: a login made here, or no desktop
-// paired at all. Only then can a verification passed here help.
+// WebView, as brokerWeb.run picks it: a login made here, no desktop
+// paired at all, or a paired companion without web signing (a headless
+// NAS daemon). Only then can a verification passed here help.
 func (e *env) dyPageHere() bool {
 	if e.bridge == nil || !e.bridge.Connected() {
 		return false
@@ -121,6 +152,9 @@ func (e *env) dyPageHere() bool {
 	if slices.ContainsFunc(e.seedCookies("douyin", webHome["douyin"]), func(c dy.Cookie) bool {
 		return c.Name == "sessionid" && c.LocalWeb
 	}) {
+		return true
+	}
+	if !e.companionWebEval() {
 		return true
 	}
 	return e.companion() == nil && (e.paired == nil || !e.paired())

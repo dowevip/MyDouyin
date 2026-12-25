@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -18,11 +19,14 @@ import (
 	"syscall"
 	"time"
 
+	"douyin/internal/comic"
 	"douyin/internal/companion"
+	"douyin/internal/davsync"
 	"douyin/internal/dy"
 	"douyin/internal/fq"
 	"douyin/internal/hub"
 	"douyin/internal/live"
+	"douyin/internal/plugin"
 	"douyin/internal/tvbox"
 )
 
@@ -69,6 +73,11 @@ func newCompanionState(c *Core) *companionState {
 	c.env.setOffload(offloadClient{s.client})
 	c.env.built = s.built
 	c.env.paired = func() bool { _, ok := s.client.Paired(); return ok }
+	c.env.companionCaps = func() []string {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return append([]string(nil), s.caps...)
+	}
 	go s.client.Run(ctx, s.onEvent, s.onStatus)
 	return s
 }
@@ -719,7 +728,7 @@ func (c *Core) updateCompanionSnapshotCaps(peerID string, caps []string) {
 
 func isAdditiveOrSettingsPath(rel string) bool {
 	return rel == "Douyin/settings.json" || rel == "Douyin/live-follows.json" || rel == "Douyin/fanqie/fanqie-shelf.json" ||
-		rel == douyinLoginsPath || rel == tvboxStatePath
+		davsync.IsAccountList(rel) || rel == tvboxStatePath || companion.IsPluginAuthOrStatePath(rel) || comic.IsSyncPath(rel)
 }
 
 // tvboxStatePath holds the TVBox sources and the network-drive libraries a
@@ -760,7 +769,7 @@ func (c *Core) syncCompanion(ctx context.Context) (syncResult, error) {
 	if !paired {
 		return syncResult{}, companion.ErrNotPaired
 	}
-	exp, err := c.comp.client.Export(ctx, companion.PartConfig, companion.PartSessions)
+	exp, err := c.comp.client.Export(ctx, companion.PartConfig, companion.PartSessions, companion.PartComic)
 	if err != nil {
 		return syncResult{}, err
 	}
@@ -815,6 +824,9 @@ func (c *Core) applyCompanionFilesLocked(peerID string, files []companion.File, 
 	var stale []string
 	for _, oldRel := range prev.ManagedFiles {
 		if rel, ok := importPath(oldRel); ok && !isAdditiveOrSettingsPath(rel) && !incoming[rel] {
+			if rel == "Douyin/cookies.json" && !c.douyinLoginFrom(prev.PeerID) {
+				continue
+			}
 			stale = append(stale, rel)
 		}
 	}
@@ -829,6 +841,24 @@ func (c *Core) applyCompanionFilesLocked(peerID string, files []companion.File, 
 		ManagedTTS:   setTTS,
 	})
 	return n, nil
+}
+
+// douyinLoginFrom tells whether the Douyin login in use is the one peerID's
+// last sync brought, not one made on this device since (#1440).
+func (c *Core) douyinLoginFrom(peerID string) bool {
+	b, err := os.ReadFile(filepath.Join(c.env.profileDir, "cookies.json"))
+	if err != nil {
+		return false
+	}
+	var cur, brought []dy.Cookie
+	_ = json.Unmarshal(b, &cur)
+	snap, _ := c.loadCompanionSnapshot(peerID)
+	for _, f := range snap.Files {
+		if f.Path == "Douyin/cookies.json" {
+			_ = json.Unmarshal(f.Data, &brought)
+		}
+	}
+	return dy.SessionOf(cur) == dy.SessionOf(brought)
 }
 
 func (c *Core) importFiles(files []companion.File) (int, error) {
@@ -860,6 +890,13 @@ func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDeskto
 		c.profileMu.Unlock()
 	}()
 	c.resetModes()
+	if c.plugins != nil {
+		_ = c.plugins.Close()
+	}
+	valid = davsync.MergeAccountLists(valid, func(rel string) []byte {
+		b, _ := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		return b
+	})
 
 	for _, rel := range staleManaged {
 		clean, ok := importPath(rel)
@@ -925,10 +962,50 @@ func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDeskto
 				return n, managed, setProxy, setTTS, err
 			}
 		}
-		if err := writeFileAtomic(filepath.Join(root, filepath.FromSlash(rel)), f.Data); err != nil {
+		dest := filepath.Join(root, filepath.FromSlash(rel))
+		if comic.IsSyncPath(rel) {
+			if err := comic.MergeSyncFile(filepath.Join(root, "Douyin"), f); err != nil {
+				return n, managed, setProxy, setTTS, err
+			}
+			n++
+			continue
+		}
+		if pluginID, ok := companion.PluginSessionIDFromPath(rel); ok {
+			if !companion.InspectPluginSession(pluginID, f.Data).LoggedIn {
+				continue
+			}
+			if err := writeFileAtomic(dest, f.Data); err != nil {
+				return n, managed, setProxy, setTTS, err
+			}
+			n++
+			continue
+		}
+		// The companion's settings, keys and history of a plugin join this
+		// device's, its own winning where both have an item.
+		if companion.IsPluginAuthOrStatePath(rel) {
+			var err error
+			if strings.HasSuffix(rel, "-history.json") {
+				err = plugin.MergeHistoryFile(dest, f.Data)
+			} else {
+				var out []byte
+				kept, _ := os.ReadFile(dest)
+				if out, _, err = companion.MergePluginState(rel, kept, f.Data); err == nil {
+					err = writeFileAtomic(dest, out)
+				}
+			}
+			if err != nil { // one bad file does not stop the rest
+				log.Printf("companion: merge %s: %v", rel, err)
+				continue
+			}
+			n++
+			continue
+		}
+		if err := writeFileAtomic(dest, f.Data); err != nil {
 			return n, managed, setProxy, setTTS, err
 		}
-		managed = append(managed, rel)
+		if !isAdditiveOrSettingsPath(rel) {
+			managed = append(managed, rel)
+		}
 		n++
 	}
 	if !sawSettings && (ds.HasSettings || clearManagedProxy || clearManagedTTS) {

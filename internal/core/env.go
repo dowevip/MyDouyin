@@ -29,6 +29,7 @@ type env struct {
 
 	settings *settingsStore
 	plugins  *plugin.Registry
+	posters  plugin.PosterStore
 	hub      *hub.Log
 	events   *events
 	bridge   *bridge
@@ -38,6 +39,9 @@ type env struct {
 	built func(Mode, adapter)
 	// paired tells whether a desktop companion is paired, online or not.
 	paired func() bool
+	// companionCaps is the paired companion's advertised capabilities,
+	// empty until its first Ping answers.
+	companionCaps func() []string
 
 	mu        sync.Mutex
 	subtitles map[string]subtitleEntry
