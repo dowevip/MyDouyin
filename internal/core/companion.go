@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -958,6 +959,10 @@ func (c *Core) importFiles(files []companion.File) (int, error) {
 }
 
 func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDesktopSettings, staleManaged []string, clearManagedProxy, clearManagedTTS bool) (int, []string, bool, bool, error) {
+	return c.importFilesForPlatform(runtime.GOOS, files, ds, staleManaged, clearManagedProxy, clearManagedTTS)
+}
+
+func (c *Core) importFilesForPlatform(platform string, files []companion.File, ds companionDesktopSettings, staleManaged []string, clearManagedProxy, clearManagedTTS bool) (int, []string, bool, bool, error) {
 	root := filepath.Dir(c.env.profileDir) // the TV's os.UserConfigDir()
 	valid := make([]companion.File, 0, len(files))
 	for _, f := range files {
@@ -989,9 +994,11 @@ func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDeskto
 		return b
 	})
 
+	// Keep a local iPhone Douyin login while importing other companion data.
+	keepPhoneLogin := hasLocalIPhoneDouyinLogin(root, platform)
 	for _, rel := range staleManaged {
 		clean, ok := importPath(rel)
-		if !ok || isAdditiveOrSettingsPath(clean) {
+		if !ok || isAdditiveOrSettingsPath(clean) || (keepPhoneLogin && clean == "Douyin/cookies.json") {
 			continue
 		}
 		_ = os.Remove(filepath.Join(root, filepath.FromSlash(clean)))
@@ -1048,6 +1055,9 @@ func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDeskto
 			continue
 		}
 		if rel == "Douyin/cookies.json" {
+			if keepPhoneLogin {
+				continue
+			}
 			// The login in use here stays one tap away once another replaces it.
 			if err := keepDouyinLogin(root, f.Data); err != nil {
 				return n, managed, setProxy, setTTS, err
@@ -1146,6 +1156,23 @@ func importTVBoxState(file string, synced []byte) error {
 		}
 	}
 	return writeFileAtomic(file, synced)
+}
+
+func hasLocalIPhoneDouyinLogin(root, platform string) bool {
+	if platform != "ios" {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(root, "Douyin", "cookies.json"))
+	if err != nil {
+		return false
+	}
+	var cookies []dy.Cookie
+	if json.Unmarshal(b, &cookies) != nil || !dy.LoggedIn(cookies) {
+		return false
+	}
+	return slices.ContainsFunc(cookies, func(c dy.Cookie) bool {
+		return c.Name == "sessionid" && c.Value != "" && c.LocalWeb
+	})
 }
 
 // keepDouyinLogin keeps the login cookies.json holds among the accounts
