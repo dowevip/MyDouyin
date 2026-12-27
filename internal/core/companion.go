@@ -995,7 +995,7 @@ func (c *Core) importFilesForPlatform(platform string, companionOrigin bool, fil
 	})
 
 	// Keep a local iPhone Douyin login while importing other companion data.
-	keepPhoneLogin := hasLocalIPhoneDouyinLogin(root, platform)
+	keepPhoneLogin := companionOrigin && hasLocalIPhoneDouyinLogin(root, platform)
 	for _, rel := range staleManaged {
 		clean, ok := importPath(rel)
 		if !ok || isAdditiveOrSettingsPath(clean) || (keepPhoneLogin && clean == "Douyin/cookies.json") {
@@ -1170,8 +1170,9 @@ func hasLocalIPhoneDouyinLogin(root, platform string) bool {
 	if json.Unmarshal(b, &cookies) != nil || !dy.LoggedIn(cookies) {
 		return false
 	}
+	now := time.Now().Unix()
 	return slices.ContainsFunc(cookies, func(c dy.Cookie) bool {
-		return c.Name == "sessionid" && c.Value != "" && c.LocalWeb
+		return c.Name == "sessionid" && c.Value != "" && c.LocalWeb && (c.Expires <= 0 || c.Expires > now)
 	})
 }
 
