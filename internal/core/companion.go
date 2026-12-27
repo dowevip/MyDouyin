@@ -954,15 +954,15 @@ func (c *Core) douyinLoginFrom(peerID string) bool {
 }
 
 func (c *Core) importFiles(files []companion.File) (int, error) {
-	n, _, _, _, err := c.importFilesWithCleanup(files, companionDesktopSettings{}, nil, false, false)
+	n, _, _, _, err := c.importFilesForPlatform(runtime.GOOS, false, files, companionDesktopSettings{}, nil, false, false)
 	return n, err
 }
 
 func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDesktopSettings, staleManaged []string, clearManagedProxy, clearManagedTTS bool) (int, []string, bool, bool, error) {
-	return c.importFilesForPlatform(runtime.GOOS, files, ds, staleManaged, clearManagedProxy, clearManagedTTS)
+	return c.importFilesForPlatform(runtime.GOOS, true, files, ds, staleManaged, clearManagedProxy, clearManagedTTS)
 }
 
-func (c *Core) importFilesForPlatform(platform string, files []companion.File, ds companionDesktopSettings, staleManaged []string, clearManagedProxy, clearManagedTTS bool) (int, []string, bool, bool, error) {
+func (c *Core) importFilesForPlatform(platform string, companionOrigin bool, files []companion.File, ds companionDesktopSettings, staleManaged []string, clearManagedProxy, clearManagedTTS bool) (int, []string, bool, bool, error) {
 	root := filepath.Dir(c.env.profileDir) // the TV's os.UserConfigDir()
 	valid := make([]companion.File, 0, len(files))
 	for _, f := range files {

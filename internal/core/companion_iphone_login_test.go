@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"douyin/internal/companion"
 	"douyin/internal/dy"
@@ -12,19 +13,24 @@ import (
 
 func TestCompanionImportKeepsIPhoneLocalDouyinLogin(t *testing.T) {
 	for _, tc := range []struct {
-		name, platform            string
-		local, incoming, preserve bool
+		name, platform                   string
+		companionOrigin, local, incoming bool
+		preserve                         bool
+		expires                          int64
 	}{
-		{"ios refresh", "ios", true, true, true},
-		{"ios stale cleanup", "ios", true, false, true},
-		{"ios companion login", "ios", false, true, false},
-		{"android unchanged", "android", true, true, false},
+		{"ios refresh", "ios", true, true, true, true, 0},
+		{"ios unexpired", "ios", true, true, true, true, time.Now().Add(time.Hour).Unix()},
+		{"ios stale cleanup", "ios", true, true, false, true, 0},
+		{"ios companion login", "ios", true, false, true, false, 0},
+		{"ios expired", "ios", true, true, true, false, 1},
+		{"ios explicit restore", "ios", false, true, true, false, 0},
+		{"android unchanged", "android", true, true, true, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newTVBoxImportCore(t)
 			const login = "Douyin/cookies.json"
 			file := filepath.Join(c.env.profileDir, "cookies.json")
-			local, err := json.Marshal([]dy.Cookie{{Name: "sessionid", Value: "fixture-phone", LocalWeb: tc.local}})
+			local, err := json.Marshal([]dy.Cookie{{Name: "sessionid", Value: "fixture-phone", LocalWeb: tc.local, Expires: tc.expires}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -40,7 +46,7 @@ func TestCompanionImportKeepsIPhoneLocalDouyinLogin(t *testing.T) {
 			} else {
 				stale = []string{login}
 			}
-			_, _, _, _, err = c.importFilesForPlatform(tc.platform, incoming, companionDesktopSettings{}, stale, false, false)
+			_, _, _, _, err = c.importFilesForPlatform(tc.platform, tc.companionOrigin, incoming, companionDesktopSettings{}, stale, false, false)
 			if err != nil {
 				t.Fatal(err)
 			}
