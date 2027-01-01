@@ -1542,6 +1542,55 @@ struct CoreDownloadItem: Codable, Sendable, Hashable {
     }
 }
 
+struct OfflineDownloadGroup: Hashable {
+    let key: String
+    let items: [CoreDownloadItem]
+    let episodic: Bool
+
+    var title: String { items.first(where: { !$0.title.isEmpty })?.title ?? "未命名视频" }
+    var bytes: Int64 { items.reduce(0) { $0 + max(0, $1.bytesDone, $1.phase == .completed ? $1.bytesTotal : 0) } }
+    var summary: String {
+        let unit = items.first?.isComic == true ? "话" : "集"
+        let done = items.filter { $0.phase == .completed }.count
+        let active = items.filter { $0.phase == .active }.count
+        let failed = items.filter { $0.phase == .failed }.count
+        var parts = ["已下载 \(done)/\(items.count) \(unit)", ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)]
+        if active > 0 { parts.append("下载中 \(active)") }
+        if failed > 0 { parts.append("失败/取消 \(failed)") }
+        return parts.joined(separator: " · ")
+    }
+    static func groups(_ items: [CoreDownloadItem]) -> [Self] {
+        struct Identity: Hashable { let source: ModeID; let id: String; let kind: String }
+        var ordered: [Identity] = []
+        var byKey: [Identity: [CoreDownloadItem]] = [:]
+        for item in items {
+            let key = Identity(source: item.source, id: item.id, kind: item.mediaType)
+            if byKey[key] == nil { ordered.append(key) }
+            byKey[key, default: []].append(item)
+        }
+        return ordered.flatMap { identity -> [Self] in
+            let jobs = byKey[identity] ?? []
+            let episodic = !identity.id.isEmpty && (identity.source == .hongguo || jobs.first?.isComic == true || jobs.contains { $0.episodeIndex > 0 || $0.subtitle.range(of: #"第\s*\d+\s*[集话]"#, options: .regularExpression) != nil })
+            if episodic {
+                return [Self(key: "series:\(identity.source.rawValue):\(identity.kind):\(identity.id)", items: jobs.sorted { ($0.episodeIndex, $0.jobId) < ($1.episodeIndex, $1.jobId) }, episodic: true)]
+            }
+            return jobs.map { Self(key: "job:\($0.jobId)", items: [$0], episodic: false) }
+        }
+    }
+    static func playableEpisodes(_ items: [CoreDownloadItem], around item: CoreDownloadItem) -> [CoreDownloadItem] {
+        guard !item.isAudio, !item.isComic else { return [item] }
+        let candidates = (items + [item]).filter { $0.phase == .completed && $0.source == item.source && $0.id == item.id && !$0.isAudio && !$0.isComic }
+        guard let group = groups(candidates).first(where: { $0.episodic && $0.items.contains(where: { $0.jobId == item.jobId }) }) else { return [item] }
+        var byIndex: [Int: CoreDownloadItem] = [:]
+        for job in group.items { if byIndex[job.episodeIndex] == nil { byIndex[job.episodeIndex] = job } }
+        byIndex[item.episodeIndex] = item
+        return byIndex.values.sorted { $0.episodeIndex < $1.episodeIndex }
+    }
+    static func episodeTitle(_ item: CoreDownloadItem) -> String {
+        item.subtitle.isEmpty ? "第 \(item.episodeIndex + 1) 集" : item.subtitle
+    }
+}
+
 struct CoreDownloadsResponse: Codable, Sendable, Hashable {
     @Lenient var items: [CoreDownloadItem] = []
 }

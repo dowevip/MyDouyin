@@ -416,6 +416,50 @@ final class FeatureContractTests: XCTestCase {
                      "nothing on disk and no core copy")
     }
 
+    func testOfflineGroupsSeparateSitesAndKeepAllStatuses() {
+        let items = [
+            CoreDownloadItem(jobId: "a3", source: "hongguo", id: "same", title: "剧", episodeIndex: 2, status: "completed"),
+            CoreDownloadItem(jobId: "a1", source: "hongguo", id: "same", title: "剧", episodeIndex: 0, status: "downloading"),
+            CoreDownloadItem(jobId: "a2", source: "hongguo", id: "same", title: "剧", episodeIndex: 1, status: "failed"),
+            CoreDownloadItem(jobId: "b1", source: "tvbox", id: "same", title: "另一部", episodeIndex: 0, status: "completed"),
+            CoreDownloadItem(jobId: "single", source: "douyin", id: "solo", title: "独立视频", status: "completed")
+        ]
+        let groups = OfflineDownloadGroup.groups(items)
+        XCTAssertEqual(groups.count, 3)
+        XCTAssertEqual(groups.first(where: { $0.items.contains(items[0]) })?.items.map(\.jobId), ["a1", "a2", "a3"])
+        XCTAssertFalse(groups.first(where: { $0.items.contains(items[4]) })!.episodic)
+    }
+
+    func testOfflineQueueOnlyUsesFinishedEpisodesInOrder() {
+        let a = CoreDownloadItem(jobId: "a", source: "hongguo", id: "show", episodeIndex: 0, mediaType: "video", status: "completed")
+        let c = CoreDownloadItem(jobId: "c", source: "hongguo", id: "show", episodeIndex: 2, mediaType: "video", status: "completed")
+        let failed = CoreDownloadItem(jobId: "b", source: "hongguo", id: "show", episodeIndex: 1, status: "failed")
+        let other = CoreDownloadItem(jobId: "d", source: "tvbox", id: "show", episodeIndex: 1, status: "completed")
+        XCTAssertEqual(OfflineDownloadGroup.playableEpisodes([c, failed, other, a], around: a).map(\.jobId), ["a", "c"])
+    }
+
+    @MainActor
+    func testOfflinePlayerAdvancesWithoutOpeningOnlineSession() async throws {
+        let harness = try DouyinHarness()
+        let clip = try await DouyinHarness.clip()
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let items = [
+            CoreDownloadItem(jobId: "a", source: "hongguo", id: "show", title: "剧", episodeIndex: 0, mediaType: "video", streamType: "progressive", status: "completed", filePath: clip.path),
+            CoreDownloadItem(jobId: "b", source: "hongguo", id: "show", title: "剧", episodeIndex: 1, mediaType: "video", status: "failed"),
+            CoreDownloadItem(jobId: "c", source: "hongguo", id: "show", title: "剧", episodeIndex: 2, mediaType: "video", streamType: "progressive", status: "completed", filePath: clip.path)
+        ]
+        MockURLProtocol.route("/api/v1/downloads", 200, try JSONEncoder().encode(CoreDownloadsResponse(items: items)))
+        await harness.store.refreshDownloads()
+        harness.store.settings.autoplayNext = true
+        let vc = LongPlayerViewController(card: harness.repository.offlineCard(items[0]), episodeIndex: 0, multiLive: false, store: harness.store, router: harness.router, offlineDownload: items[0])
+        vc.loadViewIfNeeded()
+        vc.playbackEnded()
+        XCTAssertEqual(vc.playingCard.extra["offlineJobId"], .string("c"))
+        vc.playbackEnded()
+        XCTAssertEqual(vc.playingCard.extra["offlineJobId"], .string("c"))
+        XCTAssertTrue(MockURLProtocol.captured(path: "/api/v1/play").isEmpty)
+    }
+
     // MARK: - Launch page (#1112)
 
     @MainActor

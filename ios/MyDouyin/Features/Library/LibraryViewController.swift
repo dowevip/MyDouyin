@@ -35,6 +35,7 @@ final class LibraryViewController: UIViewController {
         case hints([LibraryHint])
         /// Download jobs of one phase; the header subtitle counts them (and their size once finished).
         case downloads(title: String, subtitle: String, items: [CoreDownloadItem])
+        case downloadGroups([OfflineDownloadGroup])
 
         var itemCount: Int {
             switch self {
@@ -47,6 +48,7 @@ final class LibraryViewController: UIViewController {
             case .addSourceAction: return 1
             case .hints(let hints): return hints.count
             case .downloads(_, _, let items): return items.count
+            case .downloadGroups(let groups): return groups.count
             }
         }
     }
@@ -240,6 +242,8 @@ final class LibraryViewController: UIViewController {
             )
             addItem.accessibilityLabel = "添加订阅或网盘"
             navigationItem.rightBarButtonItem = addItem
+        } else if selectedTab == .downloads {
+            navigationItem.rightBarButtonItem = UIBarButtonItem(title: "批量", style: .plain, target: self, action: #selector(openDownloadManager))
         } else {
             navigationItem.rightBarButtonItem = nil
         }
@@ -339,7 +343,7 @@ final class LibraryViewController: UIViewController {
             layoutSection.boundarySupplementaryItems = [makeHeaderItem()]
             return layoutSection
 
-        case .downloads:
+        case .downloads, .downloadGroups:
             let columns = width >= 680 ? 2 : 1
             let itemSize = NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1.0 / CGFloat(columns)),
@@ -506,17 +510,9 @@ final class LibraryViewController: UIViewController {
             built.append(.addSourceAction)
 
         case .downloads:
-            let groups: [(CoreDownloadItem.Phase, String)] = [(.active, "正在下载"), (.completed, "已下载"), (.failed, "失败与已取消")]
-            for (phase, title) in groups {
-                let items = store.downloads.filter { $0.phase == phase }
-                guard !items.isEmpty else { continue }
-                var subtitle = "\(items.count) 个"
-                if phase == .completed {
-                    let bytes = items.reduce(Int64(0)) { $0 + max($1.bytesTotal, $1.bytesDone) }
-                    subtitle += " · 共 " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-                }
-                built.append(.downloads(title: title, subtitle: subtitle, items: items))
-            }
+            let groups = OfflineDownloadGroup.groups(store.downloads)
+            if !groups.isEmpty { built.append(.downloadGroups(groups)) }
+
         }
 
         sections = built
@@ -690,6 +686,13 @@ final class LibraryViewController: UIViewController {
     }
 
     // MARK: - Downloads
+    @objc private func openDownloadManager() { showDownloadManager(nil, selecting: true) }
+
+    private func showDownloadManager(_ group: OfflineDownloadGroup?, selecting: Bool = false) {
+        let controller = OfflineDownloadManagerController(store: store, router: router, group: group, selecting: selecting)
+        present(UINavigationController(rootViewController: controller), animated: true)
+    }
+
 
     private func performDownloadAction(_ action: DownloadRowCell.Action, item: CoreDownloadItem, from source: UIView) {
         switch action {
@@ -1029,6 +1032,20 @@ extension LibraryViewController: UICollectionViewDataSource, UICollectionViewDel
             cell.configure(hint: hints[indexPath.item], accent: Theme.accent(for: store.activeMode))
             return cell
 
+        case .downloadGroups(let groups):
+            guard let cell = collectionView.dequeueReusableCell(withReuseIdentifier: DownloadRowCell.reuseId, for: indexPath) as? DownloadRowCell else { return UICollectionViewCell() }
+            let group = groups[indexPath.item]
+            guard let item = group.items.first else { return cell }
+            if group.episodic {
+                cell.configureGroup(group, card: store.coreRepository?.offlineCard(item))
+            } else {
+                cell.configure(item: item, card: store.coreRepository?.offlineCard(item)) { [weak self, weak cell] action in
+                    guard let self, let cell else { return }
+                    self.performDownloadAction(action, item: item, from: cell)
+                }
+            }
+            return cell
+
         case .downloads(_, _, let items):
             guard let cell = collectionView.dequeueReusableCell(
                 withReuseIdentifier: DownloadRowCell.reuseId,
@@ -1079,6 +1096,8 @@ extension LibraryViewController: UICollectionViewDataSource, UICollectionViewDel
             ) { [weak self] in
                 self?.didTapAddSource()
             }
+        case .downloadGroups(let groups):
+            header.configure(title: "离线下载", subtitle: "\(groups.count) 项", actionTitle: "批量管理") { [weak self] in self?.openDownloadManager() }
         case .downloads(let title, let subtitle, _):
             header.configure(title: title, subtitle: subtitle)
         default:
@@ -1113,6 +1132,11 @@ extension LibraryViewController: UICollectionViewDataSource, UICollectionViewDel
             guard hints.indices.contains(indexPath.item) else { return }
             performHintAction(hints[indexPath.item])
 
+        case .downloadGroups(let groups):
+            guard groups.indices.contains(indexPath.item), let item = groups[indexPath.item].items.first else { return }
+            let group = groups[indexPath.item]
+            if group.episodic { showDownloadManager(group) }
+            else if item.phase == .completed { router.openOfflineDownload(item, from: self) }
         case .downloads(_, _, let items):
             guard items.indices.contains(indexPath.item), items[indexPath.item].phase == .completed else { return }
             router.openOfflineDownload(items[indexPath.item], from: self)
@@ -1231,6 +1255,12 @@ extension LibraryViewController: UICollectionViewDataSource, UICollectionViewDel
                 ])
             }
 
+        case .downloadGroups(let groups):
+            guard groups.indices.contains(indexPath.item) else { return nil }
+            let group = groups[indexPath.item]
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                UIMenu(title: group.title, children: [UIAction(title: "管理下载", image: UIImage(systemName: "checklist")) { [weak self] _ in self?.showDownloadManager(group, selecting: true) }])
+            }
         case .downloads(_, _, let items):
             guard items.indices.contains(indexPath.item) else { return nil }
             let item = items[indexPath.item]
@@ -1272,6 +1302,9 @@ extension LibraryViewController: UICollectionViewDataSourcePrefetching {
                 if let cover = card.coverURL { urls.append(cover) }
                 if let avatar = card.authorAvatarURL { urls.append(avatar) }
 
+            case .downloadGroups(let groups):
+                guard groups.indices.contains(indexPath.item), let item = groups[indexPath.item].items.first, let cover = store.coreRepository?.offlineCard(item).coverURL else { continue }
+                urls.append(cover)
             case .downloads(_, _, let items):
                 guard items.indices.contains(indexPath.item),
                       let cover = store.coreRepository?.offlineCard(items[indexPath.item]).coverURL else { continue }
@@ -1407,7 +1440,22 @@ private final class DownloadRowCell: UICollectionViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func configureGroup(_ group: OfflineDownloadGroup, card: MediaCard?) {
+        guard let item = group.items.first else { return }
+        configure(item: item, card: card, onAction: { _ in })
+        onAction = nil
+        titleLabel.text = group.title
+        metaLabel.text = group.summary + "  ›"
+        metaLabel.textColor = Theme.textSecondary
+        progressView.isHidden = true
+        buttonStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        buttonStack.isHidden = true
+        accessibilityLabel = group.title + "，" + group.summary
+    }
+
     func configure(item: CoreDownloadItem, card: MediaCard?, onAction: @escaping (Action) -> Void) {
+        buttonStack.isHidden = false
+        accessibilityLabel = nil
         self.onAction = onAction
         artworkView.configure(
             mood: card?.artworkMood ?? .obsidianEmber,
@@ -1453,6 +1501,144 @@ private final class DownloadRowCell: UICollectionViewCell {
             button.addAction(UIAction { [weak self] _ in self?.onAction?(action) }, for: .touchUpInside)
             buttonStack.addArrangedSubview(button)
         }
+    }
+}
+
+// MARK: - Offline series and batch management
+
+@MainActor
+private final class OfflineDownloadManagerController: UITableViewController {
+    private let store: AppStore
+    private let router: AppRouting
+    private let groupKey: String?
+    private var groups: [OfflineDownloadGroup] = []
+    private var selecting: Bool
+    private var selected = Set<String>()
+    private var busy = false
+
+    init(store: AppStore, router: AppRouting, group: OfflineDownloadGroup?, selecting: Bool) {
+        self.store = store; self.router = router; self.groupKey = group?.key; self.selecting = selecting
+        super.init(style: .insetGrouped)
+        title = group?.title ?? "批量管理"
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        tableView.backgroundColor = Theme.canvas
+        tableView.allowsSelection = true
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 72
+        navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(close))
+        NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: .myDouyinLibraryDidChange, object: store)
+        refresh()
+    }
+    @objc private func close() { dismiss(animated: true) }
+    @objc private func refresh() {
+        groups = OfflineDownloadGroup.groups(store.downloads).filter { groupKey == nil || $0.key == groupKey }
+        selected.formIntersection(Set(groups.flatMap(\.items).map(\.jobId)))
+        tableView.reloadData()
+        updateButtons()
+    }
+    private var jobs: [CoreDownloadItem] { groups.flatMap(\.items).filter { selected.contains($0.jobId) } }
+    private func updateButtons() {
+        navigationItem.rightBarButtonItems = [
+            UIBarButtonItem(title: selecting ? "完成" : "多选", style: .plain, target: self, action: #selector(toggleSelect)),
+        ] + (selecting ? [UIBarButtonItem(title: selected.count == groups.flatMap(\.items).count && !selected.isEmpty ? "取消全选" : "全选", style: .plain, target: self, action: #selector(toggleAllDownloads))] : [])
+        let picked = jobs
+        let active = picked.filter { $0.phase == .active }
+        let failed = picked.filter { $0.phase == .failed }
+        let deletable = picked.filter { $0.phase != .active }
+        let exportable = picked.compactMap { $0.localFile() }
+        let actions = [
+            UIAction(title: "删除所选 (\(deletable.count))", image: UIImage(systemName: "trash"), attributes: deletable.isEmpty ? [.disabled, .destructive] : .destructive) { [weak self] _ in self?.confirmDelete(deletable) },
+            UIAction(title: "取消下载 (\(active.count))", image: UIImage(systemName: "xmark.circle"), attributes: active.isEmpty ? .disabled : []) { [weak self] _ in self?.perform(active, action: .cancel) },
+            UIAction(title: "重试所选 (\(failed.count))", image: UIImage(systemName: "arrow.clockwise"), attributes: failed.isEmpty ? .disabled : []) { [weak self] _ in self?.perform(failed, action: .retry) },
+            UIAction(title: "导出所选 (\(exportable.count))", image: UIImage(systemName: "square.and.arrow.up"), attributes: exportable.isEmpty ? .disabled : []) { [weak self] _ in self?.export(exportable) }
+        ]
+        let total = picked.reduce(Int64(0)) { $0 + max(0, $1.bytesDone) }
+        let count = UIBarButtonItem(title: "已选 \(picked.count) · \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))", style: .plain, target: nil, action: nil)
+        count.isEnabled = false
+        let menu = UIBarButtonItem(title: "操作", image: nil, primaryAction: nil, menu: UIMenu(children: actions))
+        menu.isEnabled = !picked.isEmpty && !busy
+        toolbarItems = [count, .flexibleSpace(), menu]
+        navigationController?.setToolbarHidden(!selecting, animated: false)
+    }
+    @objc private func toggleSelect() { selecting.toggle(); selected.removeAll(); refresh() }
+    @objc private func toggleAllDownloads() {
+        let all = Set(groups.flatMap(\.items).map(\.jobId))
+        selected = selected == all ? [] : all
+        refresh()
+    }
+    override func numberOfSections(in tableView: UITableView) -> Int { groups.count }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { groups[section].items.count }
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        let g = groups[section]; return g.title + " · " + g.summary
+    }
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let item = groups[indexPath.section].items[indexPath.row]
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        cell.textLabel?.text = groups[indexPath.section].episodic ? OfflineDownloadGroup.episodeTitle(item) : item.title
+        cell.textLabel?.numberOfLines = 2
+        let status: String
+        switch item.phase {
+        case .completed: status = "已下载"
+        case .active: status = item.status == "queued" ? "等待中" : "下载中 \(Int(min(max(item.progress, 0), 1) * 100))%"
+        case .failed: status = item.status == "canceled" ? "已取消" : "下载失败"
+        }
+        cell.detailTextLabel?.text = status + " · " + ByteCountFormatter.string(fromByteCount: max(0, item.bytesDone), countStyle: .file)
+        cell.detailTextLabel?.textColor = Theme.textSecondary
+        cell.accessoryType = selecting ? (selected.contains(item.jobId) ? .checkmark : .none) : (item.phase == .completed ? .disclosureIndicator : .none)
+        return cell
+    }
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard !busy, groups.indices.contains(indexPath.section), groups[indexPath.section].items.indices.contains(indexPath.row) else { return }
+        let item = groups[indexPath.section].items[indexPath.row]
+        if selecting {
+            if selected.contains(item.jobId) { selected.remove(item.jobId) } else { selected.insert(item.jobId) }
+            tableView.reloadRows(at: [indexPath], with: .none); updateButtons()
+        } else if item.phase == .completed {
+            router.openOfflineDownload(item, from: self)
+        } else {
+            let alert = UIAlertController(title: item.title, message: nil, preferredStyle: .alert)
+            if item.phase == .active { alert.addAction(UIAlertAction(title: "取消下载", style: .destructive) { [weak self] _ in self?.perform([item], action: .cancel) }) }
+            else { alert.addAction(UIAlertAction(title: "重试", style: .default) { [weak self] _ in self?.perform([item], action: .retry) }); alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in self?.confirmDelete([item]) }) }
+            alert.addAction(UIAlertAction(title: "关闭", style: .cancel)); present(alert, animated: true)
+        }
+    }
+    private func confirmDelete(_ jobs: [CoreDownloadItem]) {
+        let bytes = jobs.reduce(Int64(0)) { $0 + max(0, $1.bytesDone) }
+        let alert = UIAlertController(title: "删除 \(jobs.count) 项下载？", message: "本机文件会被删除，预计释放 \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))。", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in self?.perform(jobs, action: .delete) })
+        present(alert, animated: true)
+    }
+    private func perform(_ jobs: [CoreDownloadItem], action: DownloadRowCell.Action) {
+        guard !busy, !jobs.isEmpty else { return }; busy = true; updateButtons()
+        Task { [weak self] in
+            guard let self else { return }
+            var failures = 0, successes = 0
+            for job in jobs {
+                do {
+                    guard let current = self.store.downloads.first(where: { $0.jobId == job.jobId }) else { continue }
+                    switch action {
+                    case .delete: guard current.phase != .active else { failures += 1; continue }; try await self.store.deleteDownload(jobId: job.jobId)
+                    case .cancel: guard current.phase == .active else { failures += 1; continue }; try await self.store.cancelDownload(jobId: job.jobId)
+                    case .retry: guard current.phase == .failed else { failures += 1; continue }; try await self.store.retryDownload(jobId: job.jobId)
+                    case .share: continue
+                    }
+                    successes += 1; self.selected.remove(job.jobId)
+                } catch { failures += 1 }
+            }
+            self.busy = false; self.refresh()
+            ToastPresenter.show("\(action.title)成功 \(successes) 项" + (failures > 0 ? "，失败 \(failures) 项" : ""), in: self)
+        }
+    }
+    private func export(_ urls: [URL]) {
+        let share = UIActivityViewController(activityItems: urls, applicationActivities: nil)
+        share.popoverPresentationController?.sourceView = view
+        share.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        present(share, animated: true)
     }
 }
 

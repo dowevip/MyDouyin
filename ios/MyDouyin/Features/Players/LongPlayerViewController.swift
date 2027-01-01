@@ -39,7 +39,7 @@ final class LongPlayerViewController: UIViewController {
     private let router: AppRouting
     private var detail: MediaDetailData
     /// A finished download playing from disk or the core's local bundle: no /api/v1/play, no detail fetch.
-    private let offlineDownload: CoreDownloadItem?
+    private var offlineDownload: CoreDownloadItem?
 
     enum StageLayoutMode: Equatable {
         case portraitStacked
@@ -400,6 +400,11 @@ final class LongPlayerViewController: UIViewController {
     }
 
     private var currentEpisodes: [EpisodeItem] {
+        if let item = offlineDownload {
+            return OfflineDownloadGroup.playableEpisodes(store.downloads, around: item).map { job in
+                EpisodeItem(index: job.episodeIndex, id: job.episodeId, title: OfflineDownloadGroup.episodeTitle(job), durationSec: 0, isCurrent: job.episodeIndex == episodeIndex, badge: "已下载")
+            }
+        }
         if let session, !session.episodes.isEmpty { return session.episodes }
         guard detail.routes.indices.contains(selectedRouteIndex) else {
             return detail.routes.first?.episodes ?? []
@@ -2278,9 +2283,8 @@ final class LongPlayerViewController: UIViewController {
             scrubRow.isHidden = true
             timeLabel.text = "LIVE · 实时直连"
         } else {
-            let epTitle = currentEpisodes.indices.contains(episodeIndex)
-                ? currentEpisodes[episodeIndex].title
-                : "第\(episodeIndex + 1)集"
+            let epTitle = currentEpisodes.first(where: { $0.index == episodeIndex })?.title
+                ?? "第\(episodeIndex + 1)集"
             stageEpisodePill.configure(text: epTitle, fill: UIColor(white: 1.0, alpha: 0.18), ink: .white)
             stageEpisodePill.isHidden = (!isFullscreen && currentStageLayoutMode != .landscapeSplit) || currentEpisodes.count <= 1
             liveGridButton.isHidden = true
@@ -4674,6 +4678,20 @@ final class LongPlayerViewController: UIViewController {
 
     private func playEpisode(_ index: Int) {
         guard let episode = currentEpisodes.first(where: { $0.index == index }) else { return }
+        if let item = offlineDownload {
+            guard let job = OfflineDownloadGroup.playableEpisodes(store.downloads, around: item).first(where: { $0.episodeIndex == index }),
+                  let repository = store.coreRepository else { return }
+            offlineDownload = job
+            card = repository.offlineCard(job)
+            episodeIndex = job.episodeIndex
+            resetPortraitCollapseProgress()
+            startStream()
+            refreshStageContent()
+            refreshPortraitTabTitles()
+            updatePortraitStageHeight(for: view.bounds.size, animated: true)
+            rebuildInfoTab()
+            return
+        }
         episodeIndex = index
         resetPortraitCollapseProgress()
         engine.reopen({ $0.episodeIndex = index; $0.episodeId = episode.id }, keepPosition: false)
@@ -4701,7 +4719,7 @@ final class LongPlayerViewController: UIViewController {
             playEpisode(next.index)
             return next
         }
-        guard let next = nextSeasonEpisode else { return nil }
+        guard offlineDownload == nil, let next = nextSeasonEpisode else { return nil }
         playSeasonEpisode(next)
         return next
     }
@@ -4932,6 +4950,8 @@ final class LongPlayerViewController: UIViewController {
         guard !isLiveMode, store.settings.autoplayNext else { return }
         if let next = playNextEpisode() {
             ToastPresenter.show("自动连播：\(next.title)", in: self)
+        } else if offlineDownload != nil {
+            return
         } else if let next = session?.nextCard {
             switchToCard(next)
         } else if card.source == .bili || card.source == .youtube, queue.current == card,
@@ -5026,7 +5046,7 @@ final class LongPlayerViewController: UIViewController {
     }
 
     private func loadCommentsIfNeeded() {
-        guard !isLiveMode, let repository = store.coreRepository, commentsLoadedFor != card.id, !isLoadingComments else { return }
+        guard offlineDownload == nil, !isLiveMode, let repository = store.coreRepository, commentsLoadedFor != card.id, !isLoadingComments else { return }
         fetchCommentsPage(repository: repository, reset: true)
         loadCommentEmotes()
     }
