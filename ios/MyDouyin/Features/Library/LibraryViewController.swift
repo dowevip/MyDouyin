@@ -1510,14 +1510,14 @@ private final class DownloadRowCell: UICollectionViewCell {
 private final class OfflineDownloadManagerController: UITableViewController {
     private let store: AppStore
     private let router: AppRouting
-    private let groupKey: String?
+    private let groupScope: OfflineDownloadGroup?
     private var groups: [OfflineDownloadGroup] = []
     private var selecting: Bool
     private var selected = Set<String>()
     private var busy = false
 
     init(store: AppStore, router: AppRouting, group: OfflineDownloadGroup?, selecting: Bool) {
-        self.store = store; self.router = router; self.groupKey = group?.key; self.selecting = selecting
+        self.store = store; self.router = router; self.groupScope = group; self.selecting = selecting
         super.init(style: .insetGrouped)
         title = group?.title ?? "批量管理"
     }
@@ -1534,7 +1534,7 @@ private final class OfflineDownloadManagerController: UITableViewController {
     }
     @objc private func close() { dismiss(animated: true) }
     @objc private func refresh() {
-        groups = OfflineDownloadGroup.groups(store.downloads).filter { groupKey == nil || $0.key == groupKey }
+        groups = groupScope?.managerGroups(from: store.downloads) ?? OfflineDownloadGroup.groups(store.downloads)
         selected.formIntersection(Set(groups.flatMap(\.items).map(\.jobId)))
         tableView.reloadData()
         updateButtons()

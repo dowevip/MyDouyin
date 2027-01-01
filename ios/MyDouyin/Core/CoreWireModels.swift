@@ -1577,6 +1577,20 @@ struct OfflineDownloadGroup: Hashable {
             return jobs.map { Self(key: "job:\($0.jobId)", items: [$0], episodic: false) }
         }
     }
+    /// Preserve the scope of a series manager even if its last remaining job no longer qualifies as a series.
+    /// A standalone manager remains scoped to its original job rather than ever widening its scope.
+    func managerGroups(from current: [CoreDownloadItem]) -> [Self] {
+        guard let first = items.first else { return [] }
+        let scoped = current.filter { item in
+            if episodic {
+                return item.source == first.source && item.id == first.id && item.mediaType == first.mediaType
+            }
+            return item.jobId == first.jobId
+        }
+        guard !scoped.isEmpty else { return [] }
+        return [Self(key: key, items: scoped.sorted { ($0.episodeIndex, $0.jobId) < ($1.episodeIndex, $1.jobId) }, episodic: episodic)]
+    }
+
     static func playableEpisodes(_ items: [CoreDownloadItem], around item: CoreDownloadItem) -> [CoreDownloadItem] {
         guard !item.isAudio, !item.isComic else { return [item] }
         let candidates = (items + [item]).filter { $0.phase == .completed && $0.source == item.source && $0.id == item.id && !$0.isAudio && !$0.isComic }

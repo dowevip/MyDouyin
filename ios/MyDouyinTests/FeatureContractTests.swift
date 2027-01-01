@@ -430,6 +430,23 @@ final class FeatureContractTests: XCTestCase {
         XCTAssertFalse(groups.first(where: { $0.items.contains(items[4]) })!.episodic)
     }
 
+    func testOfflineManagerScopeSurvivesDeletingSecondEpisode() {
+        let first = CoreDownloadItem(jobId: "e1", source: "tvbox", id: "show", title: "剧", episodeIndex: 0, mediaType: "video", status: "completed")
+        let second = CoreDownloadItem(jobId: "e2", source: "tvbox", id: "show", title: "剧", episodeIndex: 1, mediaType: "video", status: "completed")
+        let otherSite = CoreDownloadItem(jobId: "x", source: "hongguo", id: "show", mediaType: "video", status: "completed")
+        let otherKind = CoreDownloadItem(jobId: "y", source: "tvbox", id: "show", mediaType: "audio", status: "completed")
+        let original = OfflineDownloadGroup.groups([first, second]).first!
+        XCTAssertTrue(original.episodic)
+        let remaining = original.managerGroups(from: [first, otherSite, otherKind])
+        XCTAssertEqual(remaining.count, 1)
+        XCTAssertEqual(remaining.first?.key, original.key)
+        XCTAssertEqual(remaining.first?.items.map(\.jobId), ["e1"])
+        XCTAssertTrue(original.managerGroups(from: [otherSite, otherKind]).isEmpty)
+        let standalone = OfflineDownloadGroup.groups([first]).first!
+        XCTAssertFalse(standalone.episodic)
+        XCTAssertEqual(standalone.managerGroups(from: [first, second]).first?.items.map(\.jobId), ["e1"])
+    }
+
     func testOfflineQueueOnlyUsesFinishedEpisodesInOrder() {
         let a = CoreDownloadItem(jobId: "a", source: "hongguo", id: "show", episodeIndex: 0, mediaType: "video", status: "completed")
         let c = CoreDownloadItem(jobId: "c", source: "hongguo", id: "show", episodeIndex: 2, mediaType: "video", status: "completed")
