@@ -58,6 +58,13 @@ final class LiveGuests1973Tests: XCTestCase {
         await waitFor("preview picture", in: window, timeout: 10) { feed.view.shown(PlayerVideoView.self).first?.videoRect.isEmpty == false }
         XCTAssertTrue(MockURLProtocol.captured(path: "/api/v1/live/guests").isEmpty)
         let enter = try XCTUnwrap(feed.view.shown(UIButton.self).first { $0.accessibilityLabel == "点击进入直播间" })
+        XCTAssertEqual(enter.alpha, 1)
+        feed.setCleanScreen(true, showToast: false)
+        XCTAssertEqual(enter.alpha, 0, "preview entry must hide in clean-screen mode")
+        XCTAssertNil(enter.hitTest(CGPoint(x: enter.bounds.midX, y: enter.bounds.midY), with: nil))
+        feed.setCleanScreen(false, showToast: false)
+        XCTAssertEqual(enter.alpha, 1, "preview entry must return when leaving clean-screen mode")
+        XCTAssertEqual(MockURLProtocol.captured(path: "/api/v1/play").count, 1)
         enter.sendActions(for: .touchUpInside)
         await waitFor("explicit room request", in: window) {
             MockURLProtocol.captured(path: "/api/v1/play").dropFirst().contains {

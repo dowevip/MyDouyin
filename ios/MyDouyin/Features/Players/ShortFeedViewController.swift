@@ -5301,6 +5301,7 @@ private final class ShortFeedCell: UICollectionViewCell {
             self.liveBottomBar.alpha = alpha
             self.liveStreamerPill.alpha = alpha
             self.liveViewerPill.alpha = alpha
+            self.livePreviewButton.alpha = alpha
         }
         if animated {
             UIView.animate(withDuration: 0.22, animations: updates)
