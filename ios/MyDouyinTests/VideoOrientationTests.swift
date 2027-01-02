@@ -2,6 +2,95 @@ import XCTest
 @testable import MyDouyin
 
 final class VideoOrientationTests: XCTestCase {
+    @MainActor func testScreenTurnButtonsAcrossVideoPlayers() throws {
+        let harness = try DouyinHarness()
+        func button(_ id: String, in root: UIView) -> UIButton? {
+            if let b = root as? UIButton, b.accessibilityIdentifier == id { return b }
+            for child in root.subviews {
+                if let found = button(id, in: child) { return found }
+            }
+            return nil
+        }
+        func layout(_ vc: UIViewController, size: CGSize) {
+            vc.loadViewIfNeeded()
+            vc.view.frame = CGRect(origin: .zero, size: size)
+            vc.view.setNeedsLayout()
+            vc.view.layoutIfNeeded()
+        }
+        let upright = CGSize(width: 393, height: 852)
+        let sideways = CGSize(width: 852, height: 393)
+        for source in [ModeID.douyin, .tiktok, .hongguo] {
+            let card = harness.repository.card(CoreMediaCard(source: source, id: "video-1", title: "video", author: "author", aspect: "9:16", isVertical: true))
+            let second = harness.repository.card(CoreMediaCard(source: source, id: "video-2", title: "video 2", author: "author", aspect: "16:9"))
+            for embedded in [false, true] {
+                let feed = ShortFeedViewController(items: [card, second], startIndex: 1, embedded: embedded, store: harness.store, router: harness.router)
+                layout(feed, size: upright)
+                let turn = try XCTUnwrap(button("shortFeed.screenTurn", in: feed.view), "missing short-feed screen turn")
+                XCTAssertFalse(turn.isHidden)
+                XCTAssertTrue(turn.actions(forTarget: feed, forControlEvent: .touchUpInside)?.contains("didTapScreenTurn") == true)
+                XCTAssertEqual(turn.accessibilityLabel, "横屏")
+                layout(feed, size: sideways)
+                XCTAssertEqual(turn.accessibilityLabel, "竖屏")
+                XCTAssertEqual(feed.currentPageIndex, 1)
+                XCTAssertEqual(feed.currentPageCard?.id, second.id)
+                layout(feed, size: upright)
+                XCTAssertEqual(turn.accessibilityLabel, "横屏")
+                XCTAssertEqual(feed.currentPageIndex, 1)
+            }
+        }
+        for source in [ModeID.bili, .youtube, .tvbox] {
+            let card = harness.repository.card(CoreMediaCard(source: source, id: "long-video", title: "video", author: "author", aspect: "16:9"))
+            let player = LongPlayerViewController(card: card, episodeIndex: 0, multiLive: false, store: harness.store, router: harness.router)
+            layout(player, size: upright)
+            let turn = try XCTUnwrap(button("longPlayer.screenTurn", in: player.view), "missing long-player screen turn")
+            XCTAssertFalse(turn.isHidden)
+            XCTAssertTrue(turn.actions(forTarget: player, forControlEvent: .touchUpInside)?.contains("didTapScreenTurn") == true)
+            XCTAssertEqual(turn.accessibilityLabel, "横屏")
+            XCTAssertNotNil(button("longPlayer.fullscreen", in: player.view), "existing fullscreen control must remain")
+            layout(player, size: sideways)
+            XCTAssertEqual(turn.accessibilityLabel, "竖屏")
+            layout(player, size: upright)
+            XCTAssertEqual(turn.accessibilityLabel, "横屏")
+        }
+    }
+
+    @MainActor func testEmbeddedFeedOrientationDoesNotLeakIntoBrowsing() throws {
+        let harness = try DouyinHarness()
+        let shell = MainShellController(store: harness.store, router: harness.router)
+        shell.loadViewIfNeeded()
+        XCTAssertEqual(shell.supportedInterfaceOrientations, .portrait)
+        shell.setEmbeddedFeedLandscape(true)
+        XCTAssertEqual(shell.supportedInterfaceOrientations, .landscapeRight)
+        shell.setEmbeddedFeedLandscape(false)
+        XCTAssertEqual(shell.supportedInterfaceOrientations, .portrait)
+        shell.setEmbeddedFeedLandscape(true)
+        shell.setImmersiveDarkChrome(false)
+        XCTAssertEqual(shell.supportedInterfaceOrientations, .portrait)
+    }
+
+    @MainActor func testShortFeedScreenTurnImmediatelyFollowsLock() async throws {
+        let harness = try DouyinHarness()
+        let card = harness.repository.card(CoreMediaCard(source: .douyin, id: "turn-button", title: "video", author: "author", aspect: "16:9"))
+        let feed = ShortFeedViewController(items: [card], embedded: true, store: harness.store, router: harness.router)
+        let window = harness.show(feed)
+        defer { window.isHidden = true; window.rootViewController = nil; MockURLProtocol.reset() }
+        await waitFor("visible screen lock", in: window) {
+            feed.view.shown(UIButton.self).contains { $0.accessibilityIdentifier == "shortFeed.lock" }
+        }
+        let lock = try XCTUnwrap(feed.view.shown(UIButton.self).first { $0.accessibilityIdentifier == "shortFeed.lock" })
+        let turn = try XCTUnwrap(feed.view.shown(UIButton.self).first { $0.accessibilityIdentifier == "shortFeed.screenTurn" })
+        XCTAssertTrue(turn.superview === lock.superview, "screen turn should follow lock in same control row")
+        let row = try XCTUnwrap(lock.superview as? UIStackView)
+        let i = try XCTUnwrap(row.arrangedSubviews.firstIndex(of: lock))
+        XCTAssertTrue(row.arrangedSubviews.indices.contains(i + 1) && row.arrangedSubviews[i + 1] === turn)
+        XCTAssertEqual(turn.accessibilityLabel, "横屏")
+        XCTAssertNotNil(turn.configuration?.image)
+    }
+
+    @MainActor func testTurnGlyphReflectsCurrentScreenDirection() {
+        XCTAssertNotEqual(PlayerScreenTurn.icon(landscape: false).pngData(), PlayerScreenTurn.icon(landscape: true).pngData())
+    }
+
     func testQuarterTurnsSwapDimensions() {
         XCTAssertTrue(VideoRotation.clockwise90.swapsDimensions)
         XCTAssertTrue(VideoRotation.counterclockwise90.swapsDimensions)

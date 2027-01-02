@@ -60,7 +60,9 @@ final class HongguoWholeDrama2031Tests: XCTestCase {
 
         // #2063: 横屏 goes on in the full-screen player, turned.
         let turn = try XCTUnwrap(feed.view.shown(UIButton.self).first { $0.accessibilityIdentifier == "shortFeed.turn" })
-        XCTAssertEqual(turn.title(for: .normal), "横屏")
+        XCTAssertEqual(turn.accessibilityLabel, "横屏")
+        XCTAssertNotNil(turn.image(for: .normal))
+        XCTAssertFalse(feed.view.shown(UIButton.self).contains { $0.accessibilityIdentifier == "shortFeed.screenTurn" && !$0.isHidden }, "drama uses its existing turn control")
         await saveScreen(window, "2063-ios-feed")
         turn.sendActions(for: .touchUpInside)
         await waitFor("the player, turned", in: window) {
@@ -69,7 +71,7 @@ final class HongguoWholeDrama2031Tests: XCTestCase {
         let player = try XCTUnwrap(feed.presentedViewController as? ShortFeedViewController)
         await waitFor("the drama in it", in: window) { player.isPlayingOnScreen }
         XCTAssertEqual(player.currentPageCard?.id, "b")
-        XCTAssertTrue(player.view.shown(UIButton.self).contains { $0.accessibilityIdentifier == "shortFeed.turn" && $0.title(for: .normal) == "竖屏" })
+        XCTAssertTrue(player.view.shown(UIButton.self).contains { $0.accessibilityIdentifier == "shortFeed.turn" && $0.accessibilityLabel == "竖屏" && $0.image(for: .normal) != nil })
         XCTAssertTrue(player.view.shown(UIButton.self).contains { $0.accessibilityIdentifier == "shortFeed.dramaDanmakuToggle" })
         await saveScreen(window, "2063-ios-landscape")
         player.turnWindow(to: .portrait) {}

@@ -64,6 +64,7 @@ final class MainShellController: UIViewController {
     private var selectedTab: AppTab = .discover
     private var isRegularLayout: Bool?
     private var discoverWantsImmersiveDarkChrome = false
+    private var embeddedFeedLandscape = false
     private var cleanScreenChromeHidden = false
     private var lastAppliedImmersiveChrome: Bool?
     private var lastAppliedCompactTabBarHidden: Bool?
@@ -164,9 +165,32 @@ final class MainShellController: UIViewController {
         isImmersiveDarkChromeActive ? .lightContent : .default
     }
 
-    /// On a phone the app stays upright; the long-video player, presented full screen, turns on its own.
+    /// On a phone browsing stays upright, except during an explicitly turned embedded video feed.
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        traitCollection.userInterfaceIdiom == .phone ? .portrait : .all
+        guard traitCollection.userInterfaceIdiom == .phone else { return .all }
+        return embeddedFeedLandscape ? .landscapeRight : .portrait
+    }
+
+    func setEmbeddedFeedLandscape(_ landscape: Bool) {
+        guard traitCollection.userInterfaceIdiom == .phone, embeddedFeedLandscape != landscape else { return }
+        let previous = embeddedFeedLandscape
+        embeddedFeedLandscape = landscape
+        PlayerScreenTurn.request(from: self, landscape: landscape) { [weak self] in
+            guard let self else { return }
+            self.embeddedFeedLandscape = previous
+            if #available(iOS 16.0, *) { self.setNeedsUpdateOfSupportedInterfaceOrientations() }
+            ToastPresenter.show("当前窗口不支持切换屏幕方向", in: self)
+        }
+    }
+
+    private func restoreEmbeddedPortrait() {
+        guard embeddedFeedLandscape else { return }
+        embeddedFeedLandscape = false
+        if #available(iOS 16.0, *) { setNeedsUpdateOfSupportedInterfaceOrientations() }
+        // A full-screen player owns its own orientation while presented.
+        if presentedViewController == nil {
+            PlayerScreenTurn.request(from: self, landscape: false) {}
+        }
     }
 
     override var keyCommands: [UIKeyCommand]? {
@@ -263,6 +287,7 @@ final class MainShellController: UIViewController {
             applyImmersiveChromeStyle()
             return
         }
+        restoreEmbeddedPortrait()
         cleanScreenChromeHidden = false
         if tab == .search { searchController?.startClean() }
         if tab == .mine { mineController?.followActiveMode() }
@@ -338,6 +363,7 @@ final class MainShellController: UIViewController {
     func setImmersiveDarkChrome(_ active: Bool) {
         discoverWantsImmersiveDarkChrome = active
         if !active {
+            restoreEmbeddedPortrait()
             cleanScreenChromeHidden = false
         }
         applyImmersiveChromeStyle()
@@ -1055,7 +1081,7 @@ final class MainShellController: UIViewController {
     // MARK: - Adaptive Compact / Regular Switching
 
     private func updateAdaptiveLayout(force: Bool) {
-        let shouldBeRegular = traitCollection.horizontalSizeClass == .regular
+        let shouldBeRegular = traitCollection.userInterfaceIdiom != .phone && traitCollection.horizontalSizeClass == .regular
         if !force, isRegularLayout == shouldBeRegular {
             return
         }
@@ -1277,6 +1303,7 @@ extension MainShellController: UITabBarControllerDelegate, UINavigationControlle
             let reselectedDiscoverAtRoot = (tab == .discover && selectedTab == .discover && pendingSameDiscoverTabAtRoot)
             pendingSameDiscoverTabAtRoot = false
             if selectedTab != tab {
+                restoreEmbeddedPortrait()
                 cleanScreenChromeHidden = false
                 if tab == .search { searchController?.startClean() }
                 if tab == .mine { mineController?.followActiveMode() }

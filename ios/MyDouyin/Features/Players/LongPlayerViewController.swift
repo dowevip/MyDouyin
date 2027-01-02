@@ -191,6 +191,7 @@ final class LongPlayerViewController: UIViewController {
     private let pipButton = UIButton(type: .system)
     private let moreButton = UIButton(type: .system)
     private let fullscreenButton = UIButton(type: .system)
+    private let screenTurnButton = UIButton(type: .system)
 
     private var topBarTopConstraint: NSLayoutConstraint!
     private var topBarLeadingConstraint: NSLayoutConstraint!
@@ -739,6 +740,18 @@ final class LongPlayerViewController: UIViewController {
         }
     }
 
+    @objc private func didTapScreenTurn() {
+        guard !isScreenLocked else { return }
+        let landscape = !PlayerScreenTurn.isLandscape(view.bounds.size)
+        let previousFullscreen = fillsScreen
+        if fillsScreen { setFillsScreen(false) }
+        PlayerScreenTurn.request(from: self, landscape: landscape) { [weak self] in
+            guard let self else { return }
+            if previousFullscreen { self.setFillsScreen(true) }
+            ToastPresenter.show("当前窗口不支持切换屏幕方向", in: self)
+        }
+    }
+
     private func exitFullscreen() {
         if fillsScreen {
             setFillsScreen(false)
@@ -1124,6 +1137,9 @@ final class LongPlayerViewController: UIViewController {
         topBar.addArrangedSubview(airPlayButton)
         topBar.addArrangedSubview(castButton)
         topBar.addArrangedSubview(pipButton)
+        PlayerScreenTurn.configure(screenTurnButton, identifier: "longPlayer.screenTurn")
+        screenTurnButton.addTarget(self, action: #selector(didTapScreenTurn), for: .touchUpInside)
+        topBar.addArrangedSubview(screenTurnButton)
         topBar.addArrangedSubview(moreButton)
 
         topBarTopConstraint = topBar.topAnchor.constraint(equalTo: hudOverlay.topAnchor, constant: 2)
@@ -1993,6 +2009,8 @@ final class LongPlayerViewController: UIViewController {
         )
         fullscreenButton.configuration = fsCfg
         fullscreenButton.accessibilityLabel = fullscreen ? "退出全屏" : "全屏"
+        PlayerScreenTurn.update(screenTurnButton, landscape: PlayerScreenTurn.isLandscape(size))
+        screenTurnButton.isHidden = traitCollection.userInterfaceIdiom == .mac
 
         stageTitleLabel.isHidden = !fullscreen && mode != .landscapeSplit
         stageEpisodePill.isHidden = isLiveMode ? false : ((!fullscreen && mode != .landscapeSplit) || currentEpisodes.count <= 1)
