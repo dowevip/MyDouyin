@@ -147,7 +147,8 @@ final class EpisodeBatchDownloadSheetController: UITableViewController {
                 for row in rows where selection.available.contains(row) {
                     let episode = episodes[row]
                     do {
-                        try await store.enqueueDownload(for: card, episodeIndex: episode.index, episodeId: episode.id, routeId: routeId, quality: quality)
+                        let title = episode.hasSeason ? episode.label : (episode.title.isEmpty ? "第 \(episode.index + 1) 集" : episode.title)
+                        try await store.enqueueDownload(for: card, episodeIndex: episode.index, episodeId: episode.id, episodeTitle: title, routeId: routeId, quality: quality)
                         queued += 1
                     } catch {
                         failed += 1
