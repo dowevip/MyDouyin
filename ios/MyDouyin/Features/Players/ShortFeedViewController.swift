@@ -1,6 +1,73 @@
 import AVFoundation
 import UIKit
 
+/// Turns the interface, not the video pixels. Both video players use the same affordance.
+@MainActor
+enum PlayerScreenTurn {
+    static func isLandscape(_ size: CGSize) -> Bool { size.width > size.height }
+
+    static func configure(_ button: UIButton, identifier: String) {
+        var cfg = UIButton.Configuration.plain()
+        cfg.baseForegroundColor = .white
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 9, bottom: 6, trailing: 9)
+        cfg.imagePadding = 4
+        button.configuration = cfg
+        button.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        button.layer.cornerRadius = 16
+        button.accessibilityIdentifier = identifier
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        update(button, landscape: false)
+    }
+
+    /// The solid rectangle is the current direction; the dashed rectangle is the destination.
+    static func icon(landscape: Bool) -> UIImage {
+        let size = CGSize(width: 24, height: 22)
+        let portrait = CGRect(x: 6.5, y: 1.5, width: 11, height: 19)
+        let horizontal = CGRect(x: 1.5, y: 5.5, width: 21, height: 11)
+        return UIGraphicsImageRenderer(size: size).image { renderer in
+            let ctx = renderer.cgContext
+            ctx.setStrokeColor(UIColor.white.cgColor)
+            ctx.setLineWidth(1.4)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            ctx.setLineDash(phase: 0, lengths: [2.1, 2.0])
+            ctx.addPath(UIBezierPath(roundedRect: landscape ? portrait : horizontal, cornerRadius: 2).cgPath)
+            ctx.strokePath()
+            ctx.setLineDash(phase: 0, lengths: [])
+            ctx.addPath(UIBezierPath(roundedRect: landscape ? horizontal : portrait, cornerRadius: 2).cgPath)
+            ctx.strokePath()
+        }.withRenderingMode(.alwaysTemplate)
+    }
+
+    static func update(_ button: UIButton, landscape: Bool, compact: Bool = false) {
+        let title = landscape ? "竖屏" : "横屏"
+        let hadTitle = button.configuration?.attributedTitle != nil
+        guard button.accessibilityLabel != title || hadTitle == compact else { return }
+        var cfg = button.configuration
+        cfg?.image = icon(landscape: landscape)
+        cfg?.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: compact ? 5 : 9, bottom: 4, trailing: compact ? 5 : 9)
+        cfg?.attributedTitle = compact ? nil : AttributedString(title, attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 12, weight: .semibold)]))
+        button.configuration = cfg
+        button.accessibilityLabel = title
+    }
+
+    static func request(from controller: UIViewController, landscape: Bool, onFailure: @escaping @MainActor () -> Void) {
+        guard let scene = controller.viewIfLoaded?.window?.windowScene else { return }
+        let mask: UIInterfaceOrientationMask = landscape ? .landscapeRight : .portrait
+        if #available(iOS 16.0, *) {
+            controller.setNeedsUpdateOfSupportedInterfaceOrientations()
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in
+                Task { @MainActor in onFailure() }
+            }
+        } else {
+            let target: UIInterfaceOrientation = landscape ? .landscapeRight : .portrait
+            UIDevice.current.setValue(target.rawValue, forKey: "orientation")
+            UIViewController.attemptRotationToDeviceOrientation()
+        }
+    }
+}
+
 @MainActor
 final class ShortFeedViewController: UIViewController {
 
@@ -171,6 +238,8 @@ final class ShortFeedViewController: UIViewController {
 
     // Floating clean-screen exit capsule (works in both embedded and modal modes)
     private let exitCleanScreenButton = UIButton(type: .system)
+    private let screenTurnButton = UIButton(type: .system)
+    private var screenTurnFloatingConstraints: [NSLayoutConstraint] = []
     private var exitCleanScreenBottomConstraint: NSLayoutConstraint!
 
     /// 锁屏 (#1736): over the whole feed while it is locked.
@@ -515,6 +584,7 @@ final class ShortFeedViewController: UIViewController {
         setupCollectionView()
         setupTopHUD()
         setupFloatingOverlays()
+        setupScreenTurnButton()
         setupFeedGestures()
         updateTopHUDForCurrentPage()
         updateCleanScreenChrome(animated: false)
@@ -597,6 +667,66 @@ final class ShortFeedViewController: UIViewController {
             }
         }
         applyLayoutInsetsToVisibleCells()
+        updateScreenTurnButton()
+    }
+
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        traitCollection.userInterfaceIdiom == .phone ? .allButUpsideDown : .all
+    }
+
+    private func setupScreenTurnButton() {
+        PlayerScreenTurn.configure(screenTurnButton, identifier: "shortFeed.screenTurn")
+        screenTurnButton.translatesAutoresizingMaskIntoConstraints = false
+        screenTurnButton.addTarget(self, action: #selector(didTapScreenTurn), for: .touchUpInside)
+        view.addSubview(screenTurnButton)
+        screenTurnFloatingConstraints = [
+            screenTurnButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 58),
+            screenTurnButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+        ]
+        NSLayoutConstraint.activate(screenTurnFloatingConstraints)
+        screenTurnButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        updateScreenTurnButton()
+    }
+
+    /// One control follows the active cell, so changing orientation does not accumulate buttons.
+    /// The floating host remains for live/drama layouts that have no visible screen-lock row.
+    private func moveScreenTurnButton(to row: UIStackView?) {
+        let destination: UIView = row.map { $0 as UIView } ?? view
+        guard screenTurnButton.superview !== destination else { return }
+        NSLayoutConstraint.deactivate(screenTurnFloatingConstraints)
+        (screenTurnButton.superview as? UIStackView)?.removeArrangedSubview(screenTurnButton)
+        screenTurnButton.removeFromSuperview()
+        if let row {
+            row.addArrangedSubview(screenTurnButton)
+        } else {
+            view.addSubview(screenTurnButton)
+            NSLayoutConstraint.activate(screenTurnFloatingConstraints)
+        }
+    }
+
+    private func updateScreenTurnButton(preferredCell: ShortFeedCell? = nil, forceFloating: Bool = false) {
+        let landscape = PlayerScreenTurn.isLandscape(view.bounds.size)
+        let video = currentPageCard.map { !$0.isPhotoPost } ?? false
+        let row = forceFloating || isCleanScreen || isDramaControlsHidden || isScreenLocked
+            ? nil : (preferredCell ?? activeCell)?.screenTurnHost
+        moveScreenTurnButton(to: row)
+        PlayerScreenTurn.update(screenTurnButton, landscape: landscape, compact: row != nil)
+        screenTurnButton.isHidden = traitCollection.userInterfaceIdiom == .mac || isScreenLocked
+            || (!landscape && (!video || isListening || isCleanScreen || isDramaControlsHidden))
+    }
+
+    @objc private func didTapScreenTurn() {
+        guard !isScreenLocked else { return }
+        let landscape = !PlayerScreenTurn.isLandscape(view.bounds.size)
+        if embedded, let shell = view.window?.rootViewController as? MainShellController,
+           traitCollection.userInterfaceIdiom == .phone {
+            shell.setEmbeddedFeedLandscape(landscape)
+        } else {
+            PlayerScreenTurn.request(from: self, landscape: landscape) { [weak self] in
+                guard let self else { return }
+                ToastPresenter.show("当前窗口不支持切换屏幕方向", in: self)
+            }
+        }
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
@@ -903,6 +1033,7 @@ final class ShortFeedViewController: UIViewController {
     }
 
     private func updateTopHUDForCurrentPage() {
+        updateScreenTurnButton()
         guard !embedded, pages.indices.contains(currentIndex) else { return }
         let isVerticalLive: Bool
         if case .shortVideo(let card) = pages[currentIndex], card.isLive, (card.source == .douyin || card.source == .tiktok) {
@@ -1090,6 +1221,7 @@ final class ShortFeedViewController: UIViewController {
     }
 
     private func updateDramaControlsChrome(animated: Bool) {
+        updateScreenTurnButton()
         let hidden = isDramaControlsHidden
         let apply = {
             if !self.embedded {
@@ -1105,6 +1237,7 @@ final class ShortFeedViewController: UIViewController {
     }
 
     private func updateCleanScreenChrome(animated: Bool) {
+        updateScreenTurnButton()
         if !embedded {
             cleanScreenButton.setSymbol(isCleanScreen ? "eye.slash" : "eye", active: isCleanScreen)
             topBar.alpha = 1
@@ -1568,6 +1701,7 @@ final class ShortFeedViewController: UIViewController {
 
     private func toggleListening(title: String) {
         isListening.toggle()
+        updateScreenTurnButton()
         pool.setContinuesInBackground(isListening)
         for case let cell as ShortFeedCell in collectionView.visibleCells {
             guard let index = collectionView.indexPath(for: cell)?.item, pages.indices.contains(index),
@@ -2922,12 +3056,16 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
 
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         (cell as? ShortFeedCell)?.leavePhotos()
+        if screenTurnButton.isDescendant(of: cell) {
+            updateScreenTurnButton(forceFloating: true)
+        }
     }
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         guard let feedCell = cell as? ShortFeedCell, pages.indices.contains(indexPath.item) else { return }
         feedCell.stageLift = stageLift
         let index = indexPath.item
+        if index == currentIndex { updateScreenTurnButton(preferredCell: feedCell) }
         if let slotEngine = pool.engine(for: index) {
             feedCell.mountPlayer(slotEngine.videoView)
             if slotEngine.state.isReadyForDisplay {
@@ -3274,6 +3412,9 @@ private final class ShortFeedCell: UICollectionViewCell {
     private let lockButton = UIButton(type: .custom)
     /// 弹, the speed and 锁屏, over a short video's caption; a drama has them in its control bar.
     private let pillRow = UIStackView()
+    var screenTurnHost: UIStackView? {
+        !pillRow.isHidden && !overlayContainer.isHidden ? pillRow : nil
+    }
     private let authorButton = UIButton(type: .system)
     /// What follows the author, nil before the cell shows a video.
     private var shownPosted: String?
