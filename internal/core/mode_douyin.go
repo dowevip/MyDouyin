@@ -1748,6 +1748,9 @@ func (m *dyMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 		if playErr != nil {
 			return PlaySession{}, dyErr(playErr)
 		}
+		if req.LivePreview {
+			return s, nil
+		}
 		if m.e != nil && m.e.hub != nil {
 			m.e.hub.Record(hub.Item{
 				Source:    hubSource(ModeDouyin),
