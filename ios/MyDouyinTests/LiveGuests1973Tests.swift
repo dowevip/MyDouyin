@@ -39,6 +39,34 @@ final class LiveGuests1973Tests: XCTestCase {
         return tag.convert(tag.bounds, to: nil)
     }
 
+    func testEmbeddedDouyinLivePreviewsUntilExplicitEntry() async throws {
+        let harness = try DouyinHarness()
+        let file = try await DouyinHarness.clip()
+        clip = file
+        MockURLProtocol.route("/api/v1/live/guests", 200, Data(Self.seated.utf8))
+        MockURLProtocol.route("/api/v1/play", 200, Data(#"{"sessionId":"preview-test","source":"douyin","id":"live:1","author":"主播","isLive":true,"isVertical":true,"streamUrl":"\#(file.absoluteString)","streamType":"progressive","liveGuestsEndpoint":"/api/v1/live/guests?session=preview-test","danmaku":{},"actions":{}}"#.utf8))
+        let card = harness.repository.card(CoreMediaCard(source: .douyin, id: "live:1", title: "直播", author: "主播", aspect: "9:16", isLive: true, isVertical: true))
+        let feed = ShortFeedViewController(items: [card], embedded: true, store: harness.store, router: harness.router)
+        window = harness.show(feed)
+        await waitFor("preview request", in: window) {
+            !MockURLProtocol.captured(path: "/api/v1/play").isEmpty
+        }
+        let first = try XCTUnwrap(MockURLProtocol.captured(path: "/api/v1/play").first)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: first.body) as? [String: Any])
+        XCTAssertEqual(body["livePreview"] as? Bool, true, "feed must request a preview")
+        XCTAssertFalse(harness.store.watchHistory.contains { $0.id == card.id })
+        await waitFor("preview picture", in: window, timeout: 10) { feed.view.shown(PlayerVideoView.self).first?.videoRect.isEmpty == false }
+        XCTAssertTrue(MockURLProtocol.captured(path: "/api/v1/live/guests").isEmpty)
+        let enter = try XCTUnwrap(feed.view.shown(UIButton.self).first { $0.accessibilityLabel == "点击进入直播间" })
+        enter.sendActions(for: .touchUpInside)
+        await waitFor("explicit room request", in: window) {
+            MockURLProtocol.captured(path: "/api/v1/play").dropFirst().contains {
+                let body = (try? JSONSerialization.jsonObject(with: $0.body)) as? [String: Any]
+                return body?["id"] as? String == "live:1" && body?["livePreview"] as? Bool != true
+            }
+        }
+    }
+
     func testEachNameIsInTheLowerRightOfItsPart() async throws {
         let feed = try await open(Self.seated)
         let video = try XCTUnwrap(feed.view.shown(PlayerVideoView.self).first)

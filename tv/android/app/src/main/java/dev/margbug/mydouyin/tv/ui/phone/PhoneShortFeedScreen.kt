@@ -384,6 +384,7 @@ private fun ShortFeedContent(vm: AppViewModel, host: ShortFeedHost, slots: Short
     val locked = lock.locked
     val mode = shortCellMode(session, card, embedded = host.embedded)
     val live = session?.isLive == true
+    val livePreview = host.embedded && live && session?.source == Mode.DOUYIN && pb.request?.livePreview == true
     val hidden = roomHidden.takeIf { live } ?: videoHidden
     fun hideControls(on: Boolean) {
         if (live) roomHidden = on else videoHidden = on
@@ -681,7 +682,7 @@ private fun ShortFeedContent(vm: AppViewModel, host: ShortFeedHost, slots: Short
         }
         val controlsOpacity = look.effectiveControlsAlpha()
         val guests = seatGuests(
-            rememberLiveGuests(vm, session),
+            rememberLiveGuests(vm, session.takeUnless { livePreview }),
             layout.stageSize?.takeIf { orientation.isDefault }?.let { DpRect(DpOffset((maxWidth - it.width) / 2, pictureTop), it) },
             DpSize(maxWidth, maxHeight),
             floor = if (portrait) maxHeight * FEED_GUESTS_FLOOR else maxHeight - 56.dp,
@@ -743,6 +744,18 @@ private fun ShortFeedContent(vm: AppViewModel, host: ShortFeedHost, slots: Short
                         .alpha(controlsOpacity),
                 )
             }
+        } else if (canShowControls && livePreview) {
+            PhoneText(
+                "点击进入直播间",
+                Modifier.align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                    .padding(bottom = 100.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0x99000000))
+                    .clickable(role = Role.Button, onClick = vm::enterLivePreview)
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                style = onVideo(PhoneTypography.label),
+            )
         } else if (chrome && session != null) {
             if (mode == ShortCellMode.LIVE) {
                 LiveGuestTags(guests.seated, vm::openLiveGuest, Modifier.matchParentSize().offset { IntOffset(0, slide.offset.roundToInt()) }.alpha(controlsOpacity))

@@ -5,6 +5,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.CoreJson
 import dev.margbug.mydouyin.tv.core.FeedPage
@@ -97,6 +98,17 @@ class DouyinRecommendLiveFilter989Test {
     }
 
     private fun queueIds(vm: AppViewModel) = vm.playbackQueue?.cards.orEmpty().map { it.id }
+
+    @Test fun liveRoomsPreviewUntilExplicitEntryAndBackReturnsToPreview() {
+        val vm = open(hidesLive = false)
+        core.await { vm.embeddedFeedKey == "douyin/recommend" && vm.playback.session?.id == "live:0" }
+        fun roomRequests() = core.requests.filter { it.first.requestUrl!!.encodedPath == "/api/v1/play" && CoreJson.decodeFromString(PlayRequest.serializer(), it.second).id == "live:0" }.map { it.second }
+        assertTrue("feed must request a live preview", roomRequests().first().contains("\"livePreview\":true"))
+        compose.onNodeWithText("点击进入直播间").performClick()
+        core.await { vm.remote is dev.margbug.mydouyin.tv.remote.RemoteState.ShortFeed && roomRequests().any { !it.contains("\"livePreview\":true") } }
+        compose.runMain { vm.intent(dev.margbug.mydouyin.tv.remote.UiIntent.ClosePlayer) }
+        core.await { vm.remote is dev.margbug.mydouyin.tv.remote.RemoteState.Browse && vm.playback.session?.id == "live:0" && roomRequests().size >= 3 && roomRequests().last().contains("\"livePreview\":true") }
+    }
 
     @Test fun offByDefaultTheSwipeFeedKeepsTheLiveRooms() {
         val vm = core.readyVm(Mode.DOUYIN).also { vms += it }

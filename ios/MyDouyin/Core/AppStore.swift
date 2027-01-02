@@ -2403,7 +2403,7 @@ struct MockAsyncMediaRepository: AsyncMediaRepository {
         await MainActor.run { Array(AppStore.shared.watchHistory.prefix(limit)) }
     }
 
-    func play(_ card: MediaCard, routeId: String, episodeIndex: Int, episodeId: String, quality: String, wantQuality: String, audioQuality: String, audioTrack: String, keepLive: Bool) async throws -> PlaySessionData {
+    func play(_ card: MediaCard, routeId: String, episodeIndex: Int, episodeId: String, quality: String, wantQuality: String, audioQuality: String, audioTrack: String, keepLive: Bool, livePreview: Bool) async throws -> PlaySessionData {
         throw Self.unsupported
     }
 

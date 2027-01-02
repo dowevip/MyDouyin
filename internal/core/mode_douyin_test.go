@@ -1544,6 +1544,54 @@ func TestDouyinQRStageTimeoutStillRunsFallbackStages(t *testing.T) {
 // #459 / #467: 关注 channel prepends live followed creators (and survives FollowLive
 // errors), 关注直播 channel lists live followed creators, Play refreshes preview live
 // rooms and records them to hub history, and 历史 merges watched live rooms with badge.
+func TestDouyinFeedPreviewDoesNotEnterRoom(t *testing.T) {
+	t.Parallel()
+	hls := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nseg.ts\n")
+	}))
+	t.Cleanup(hls.Close)
+	v := dy.Video{ID: "live:r1", Desc: "直播", Author: "主播", AuthorID: "sec-live1", Live: &dy.Live{
+		RoomID: "r1", WebRID: "w1", HLS: hls.URL + "/live.m3u8",
+		Streams: []dy.LiveStream{{Name: "蓝光", URL: hls.URL + "/live.m3u8", H264: true}},
+	}}
+	api := &fakeDYAPI{followLive: []dy.Video{v}, followPages: [][]dy.Video{makeDYVideos("f", 1, 1)}, historyPages: [][]dy.Video{makeDYVideos("h", 1, 1)}, liveRooms: map[string]dy.Video{"w1": v}}
+	m := newTestDYMode(t, api, true)
+	hlog, err := hub.OpenLog(filepath.Join(m.e.profileDir, "hub.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hlog.Flush() })
+	m.e.hub = hlog
+	if _, err := m.Feed(t.Context(), FeedQuery{Channel: "follow"}); err != nil {
+		t.Fatal(err)
+	}
+	var req PlayRequest
+	if err := json.Unmarshal([]byte("{\"source\":\"douyin\",\"id\":\"live:w1\",\"livePreview\":true}"), &req); err != nil {
+		t.Fatal(err)
+	}
+	scope := newScope(m.e)
+	t.Cleanup(scope.release)
+	s, err := m.Play(t.Context(), scope, req)
+	if err != nil || !s.IsLive || s.StreamURL == "" {
+		t.Fatalf("preview cannot play: %+v, %v", s, err)
+	}
+	if s.Danmaku.Supported || s.LiveGuestsEndpoint != "" {
+		t.Fatal("preview started room features")
+	}
+	if _, ok := hlog.Get(hub.Douyin, "live:w1"); ok {
+		t.Fatal("preview wrote history")
+	}
+	roomScope := newScope(m.e)
+	t.Cleanup(roomScope.release)
+	room, err := m.Play(t.Context(), roomScope, PlayRequest{Source: ModeDouyin, ID: "live:w1"})
+	if err != nil || !room.Danmaku.Supported || room.LiveGuestsEndpoint == "" {
+		t.Fatalf("explicit entry missing room features: %+v, %v", room, err)
+	}
+	if item, ok := hlog.Get(hub.Douyin, "live:w1"); !ok || !item.Live {
+		t.Fatalf("explicit entry did not record history: %+v", item)
+	}
+}
+
 func TestDouyinFollowLivePlayAndHistoryMerge(t *testing.T) {
 	t.Parallel()
 	hls := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

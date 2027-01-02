@@ -616,6 +616,7 @@ struct CorePlayRequest: Codable, Sendable, Hashable {
     @Lenient var extra: [String: JSONValue] = [:]
     /// Keeps an earlier live session open alongside this one (multi-live grid).
     var keepLive: Bool? = nil
+    var livePreview: Bool? = nil
 }
 
 struct CoreQuality: Codable, Sendable, Hashable {

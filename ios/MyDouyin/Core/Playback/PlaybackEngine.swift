@@ -115,6 +115,7 @@ struct PlaybackRequest: Hashable, Sendable {
     var audioQuality: String = ""
     var audioTrack: String = ""
     var keepLive: Bool = false
+    var livePreview: Bool = false
 }
 
 /// Explicit playback lifecycle state machine for `PlaybackEngine`.
@@ -549,7 +550,7 @@ final class PlaybackEngine: NSObject {
                 let session = try await repository.play(
                     request.card, routeId: request.routeId, episodeIndex: request.episodeIndex,
                     episodeId: request.episodeId, quality: request.quality, wantQuality: wantQuality,
-                    audioQuality: request.audioQuality, audioTrack: request.audioTrack, keepLive: request.keepLive
+                    audioQuality: request.audioQuality, audioTrack: request.audioTrack, keepLive: request.keepLive, livePreview: request.livePreview
                 )
                 guard let self, token == self.generation, !Task.isCancelled else {
                     if let client, !session.sessionId.isEmpty { try? await client.closePlay(sessionId: session.sessionId) }
@@ -1262,7 +1263,7 @@ final class PlaybackEngine: NSObject {
                 let session = try await repository.play(
                     request.card, routeId: request.routeId, episodeIndex: request.episodeIndex,
                     episodeId: request.episodeId, quality: request.quality, wantQuality: self.store.wantedQuality(for: request.card),
-                    audioQuality: request.audioQuality, audioTrack: request.audioTrack, keepLive: request.keepLive
+                    audioQuality: request.audioQuality, audioTrack: request.audioTrack, keepLive: request.keepLive, livePreview: request.livePreview
                 )
                 guard token == self.generation, !Task.isCancelled else {
                     if let client, !session.sessionId.isEmpty { try? await client.closePlay(sessionId: session.sessionId) }

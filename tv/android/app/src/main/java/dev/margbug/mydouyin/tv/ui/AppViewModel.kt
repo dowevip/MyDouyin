@@ -645,7 +645,7 @@ private fun PlaySession.playableNextCard(): MediaCard? = nextCard?.takeIf { next
 }
 
 internal fun prefetchKey(r: PlayRequest): String =
-    "${r.source.id}|${r.id}|${r.routeId}|${r.episodeIndex}|${r.episodeId}|${r.quality}|${r.audioQuality}|${r.audioTrack}"
+    "${r.source.id}|${r.id}|${r.routeId}|${r.episodeIndex}|${r.episodeId}|${r.quality}|${r.audioQuality}|${r.audioTrack}" + if (r.livePreview == true) "|preview" else ""
 
 internal fun nextPrefetchRequest(
     session: PlaySession?,
@@ -5080,6 +5080,15 @@ class AppViewModel internal constructor(
      * where swipes step its episodes. [episodeIndex] is the episode picked, null keeps the one playing where
      * it is. Back returns to the feed at this drama.
      */
+    internal fun enterLivePreview() {
+        val card = playbackQueue?.current ?: return
+        if (!inEmbeddedFeed || remote !is RemoteState.Browse || card.source != Mode.DOUYIN || !card.isLive) return
+        clearPrefetched()
+        playbackQueue = PlaybackQueue(listOf(card), 0, null)
+        intent(UiIntent.PlayShort)
+        playQueuedCard(request = requestFor(card))
+    }
+
     internal fun openDramaBinge(episodeIndex: Int? = null) {
         val card = playbackQueue?.current ?: return
         playbackQueue = PlaybackQueue(listOf(card), 0, null)
@@ -5222,7 +5231,7 @@ class AppViewModel internal constructor(
     private fun queuedRequestFor(card: MediaCard): PlayRequest {
         val now = playback.request
         val carried = now?.takeIf { it.source == card.source && card.source != Mode.DOUYIN }?.let(::askedQuality).orEmpty()
-        val request = requestFor(card).copy(quality = carried)
+        val request = requestFor(card).copy(quality = carried, livePreview = true.takeIf { inEmbeddedFeed && card.source == Mode.DOUYIN && card.isLive })
         return if (card.isLive) request else request.withDecodableQuality()
     }
 

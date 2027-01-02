@@ -473,6 +473,7 @@ data class PlayRequest(
     val keepLive: Boolean? = null,
     /** On mobile data, the most lines a video may start in when [quality] names none (#875); null is omitted. */
     val maxHeight: Int? = null,
+    val livePreview: Boolean? = null,
 )
 
 enum class StreamType { HLS, DASH, PROGRESSIVE }
